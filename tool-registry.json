@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-10-04",
+  "updated_at": "2026-12-20",
   "tools": [
     {
       "tool_id": "animated-feature-highlighter",
@@ -44,6 +44,20 @@
         "pinned God's Eye View npm lockfile runtime"
       ],
       "integration_scope": "This capability only; animated-feature-highlighter and all previously integrated tools are excluded."
+    },
+    {
+      "tool_id": "caption-encode-benchmark",
+      "tool_directory": "tools/caption-encode-benchmark",
+      "skill_directory": "skills/caption-encode-benchmark",
+      "lab_version": "0.1.0",
+      "status": "experimental",
+      "lab_handoff_path": "docs/handoffs/caption-encode-benchmark.md",
+      "dependencies": [
+        "Python 3.10+",
+        "FFmpeg with libx264 and libass",
+        "ffprobe"
+      ],
+      "integration_scope": "Lab-only finishing benchmark on a fixed cut. No production integration is requested."
     }
   ]
 }

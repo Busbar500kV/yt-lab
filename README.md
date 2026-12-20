@@ -70,3 +70,10 @@ Cesium/Puppeteer runtime below ignored storage. No voice AI, API keys, paid
 services, live tracking, or bundled non-commercial datasets are enabled. NASA
 Blue Marble supplies worldwide regional context; USGS remains limited to closer
 contiguous-U.S. views.
+
+## Lab experiment: caption encode benchmark
+
+Compare a separate picture/assembly/caption finish with a fused caption encode
+on the same frozen scene plates, soundtrack, and adaptive captions. Both arms
+use the same final delivery profile. See the
+[`caption-encode-benchmark` runbook](tools/caption-encode-benchmark/README.md).
