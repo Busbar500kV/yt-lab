@@ -1,4 +1,7 @@
-# Caption encode benchmark 0.1.0
+# Caption encode benchmark 0.2.0
+
+The Python/Rust matrix was added in version 0.2.0. The original two-arm CLI
+below remains available for reproducing the first lab comparison.
 
 Measure one optional change after an episode cut is locked. Both arms receive
 the same ordered normalized scene plates, finished PCM mix, exact adaptive ASS
@@ -56,3 +59,45 @@ Use neutral playback labels and reveal the arm identities after scoring.
 Provide the owner a compact timing and quality summary only. Keep the masters,
 copied inputs, private state, and credentials out of Git. This tool has no
 publication, production service, or email path.
+
+## Small Python/Rust matrix
+
+Run the same installed FFmpeg binary through both launchers. Each launcher
+executes the existing separate picture/mux/caption workflow and the existing
+fused assembly/caption workflow. The two rounds reverse all four arms. Run one
+arm at a time on this host. Use exact ordered silent plates from approximately
+6–12 seconds of one frozen cut, with the same soundtrack samples, ASS events,
+watermark, frame clock, and fonts. A prefix starting at frame zero preserves the
+original ASS time origin. Use complete early plates where practical, count their
+decoded frames, and trim the input PCM mix to the same frame boundary.
+
+Compile the dependency-free Rust launcher with a local `rustc` and `-O`. Matrix
+timing starts after compilation, input probes, and staging. Each wall time
+includes launcher startup and all its FFmpeg stages. Run on an idle host and
+use the same thread cap in all four arms if a cap is needed for the host.
+
+```bash
+YT_LAB_RUSTC=/path/to/rustc python3 -m unittest discover -s tools/caption-encode-benchmark/tests -v
+
+python3 tools/caption-encode-benchmark/matrix.py \
+  --scene-list runtime/excerpt/scenes.txt \
+  --mix runtime/excerpt/mix.wav --captions runtime/excerpt/captions.ass \
+  --fps 30 --frames 300 --case historical-excerpt --rounds 2 \
+  --rustc /path/to/rustc --out runtime/caption-encode-benchmark/excerpt-01
+```
+
+The example frame count corresponds to an exact ten-second excerpt at 30 fps.
+Each line of the scene list is a plate path, resolved relative to that list.
+If a Rust compiler is already on `PATH`, omit `--rustc` and `YT_LAB_RUSTC`.
+The target platform is Linux. The synthetic portrait smoke exercises both
+code paths, timing order, caption burn, and basic media validation.
+
+Read both paired deltas before interpreting the medians. A small difference
+that reverses sign between rounds is inconclusive. The gate checks dimensions,
+frame count and rate, video and audio starts, decoded audio equality across all
+arms, and exact decoded video equality between languages for each workflow.
+Separate and fused video can differ due to the intermediate lossy encode. Their
+SSIM is descriptive, so also inspect representative edit boundaries, captions,
+watermark, playback, and audio sync. All outputs and detailed reports are local
+under ignored `runtime/`. Share compact paired timings and quality checks. See
+[the upstream review](RESEARCH.md) for the options considered.
