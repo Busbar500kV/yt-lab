@@ -75,6 +75,21 @@
         "owner-only Tailscale Serve and lab SMTP"
       ],
       "integration_scope": "Private Sinhala Short and documentary review on the lab host."
+    },
+    {
+      "tool_id": "sinhala-channel-lab",
+      "tool_directory": "tools/sinhala-channel-lab",
+      "skill_directory": "skills/sinhala-channel-lab",
+      "lab_version": "0.1.0",
+      "status": "experimental",
+      "lab_handoff_path": "docs/handoffs/sinhala-channel-lab.md",
+      "dependencies": [
+        "Python 3.11+",
+        "Google YouTube Data API and channel-specific OAuth",
+        "Meta Graph Page API",
+        "Owner-only SSH forwarding or Tailscale Serve"
+      ],
+      "integration_scope": "Standalone private publication pilot on busbar. Integration is deferred."
     }
   ]
 }
