@@ -1,0 +1,54 @@
+# Sinhala Short lab 0.1.0
+
+One private test for **සාමා අමර කතා**. Dub the approved Maya & Alex Short in spoken Sri Lankan Sinhala. Preserve the approved story and portrait picture timeline. Maya becomes **සාමා** and Alex becomes **අමර**. Build and mail from **busbar** using the existing Busbar Codex session. Read the English source from **busbar2** using the existing authorized read-only access.
+
+## Verify and copy the approved English source
+
+1. On busbar, use the existing SSH access to read busbar2's deployed Episode repository revision, durable project index, and the approved Short's project and publication records. Select the one currently pending publication with an owner approval bound to a single release ID and SHA-256. If there is more than one plausible Short, use an explicit video ID from the owner or the GitHub task. Capture the exact source promptly because the normal production cleanup can remove working artifacts after publication. A previously approved release that publishes during the copy can continue from the same complete frozen snapshot.
+2. Pull the approved release's archived production manifest, the manifest-bound script and validated timeline, and the separate storyboard and conversation audio plan if they exist. Pull only the required picture/audio assets and their rights/source evidence. Use existing read-only SSH or SFTP/rsync. Use the artifact paths and digests in the pinned manifest and project record, including the work root referenced by the installed setup. Keep the original JSONs byte-for-byte. Keep sources and any supporting reference clips on busbar under ignored runtime.
+3. Prefer the exact retained clean picture assembly. Otherwise use the matching production renderer in an isolated local copy on busbar to replay the validated timeline with the same bytes, positions, trims, duration, and frame clock. Remove the English captions and English show watermark before rendering the clean picture. Preserve source visuals and graphics. Review any English text integral to source footage or images. Keep the approved non-host audio (music, effects, and deliberate news/archive bites) in a separate timeline-aligned PCM WAV bed; use the retained music stem only if it accounts for the whole non-host soundtrack, or rebuild the bed locally from the original lanes. Do not reuse the English host mix. Inspect the approved cut against the clean picture for matching shot order/crops, identify any asset unavailable for authorized reuse, and verify that no English overlay is left behind by mistake. Report any unavoidable fallback before dubbing.
+4. Use `runtime/sinhala-short-lab/<run-id>/source/` for the files below. The tool checks the production manifest's internal and record-bound hash and verifies the actual script and timeline file hashes. It maps script turns to the exact approved narration intervals and checks that the rendered English transcript matches the accepted script. If a real record uses a variant in its approved representation, build the smallest readback adapter on busbar and add a fixture for it. Do not hand-edit the English source records or reinterpret missing evidence.
+
+| Name | Contents |
+| --- | --- |
+| `project.json` | Exact approved Episode project record |
+| `manifest.json` | Exact archived production manifest referenced by the approved release |
+| `timeline.json` | Exact validated timeline referenced by the manifest |
+| `script.json` | Exact accepted English dialogue referenced by the manifest |
+| `picture.mp4` | Video-only clean portrait picture at the approved clock |
+| `bed.wav` | Aligned non-host audio if the approved timeline uses music, effects or source speech |
+| `storyboard.<ext>` | Exact separate storyboard when one exists, with the verified timeline always copied |
+| `snapshot.json` | Full `source_commit`, `picture_mode` (`retained-clean-picture` or `replayed-approved-timeline`), `picture_sha256`, `bed_sha256` when present, and `storyboard_file` plus `storyboard_sha256` when present |
+
+Store the trace from the retained picture or locally rebuilt cut to the approved visuals, any extra storyboard/audio-plan evidence, and the production state observed during the pull. Keep that trace private on busbar. Verify applicable rights for reuse in an owner-only trial.
+
+## Run and review
+
+Requires Linux on busbar, Python 3.11+, FFmpeg/ffprobe with H.264 and libass, fontconfig, Noto Sans Sinhala, and existing lab provider and mail credentials. Check the host's normal cleanup and disk reserve before and after. Use a fresh test worktree on busbar if needed and preserve existing local work.
+
+```sh
+PYTHONPATH=tools/sinhala-short-lab python3 -m unittest discover -s tools/sinhala-short-lab/tests -v
+PYTHONPATH=src python3 tools/sinhala-short-lab/run_lab.py preflight <run-id>
+PYTHONPATH=src python3 tools/sinhala-short-lab/run_lab.py translate <run-id> --azure-usd-per-million-characters <speech-rate>
+PYTHONPATH=src python3 tools/sinhala-short-lab/run_lab.py render <run-id> --azure-usd-per-million-characters <speech-rate>
+```
+
+- Use the existing owner-authorized busbar OpenAI API key in `OPENAI_API_KEY`. The Responses API pins `gpt-5.4-mini-2026-03-17`, structured output and `store:false`. It receives the approved dialogue, event roles, and timing only. Check usage and retained outputs locally.
+- Use an existing authorized Azure Speech resource available to busbar. Set `AZURE_SPEECH_REGION` and `AZURE_SPEECH_KEY` locally. Confirm that both `si-LK-ThiliniNeural` and `si-LK-SameeraNeural` are offered by that resource via the Speech voice list. Use its current effective USD per-million-character price, recording the pricing basis and any free tier. Report missing credentials or unavailable voices if you cannot use existing authorized access.
+- After translation, save `reviewed.json` from `draft.json` after checking each line side by side. Check dates, country names, quantities, facts, original sources, host names, and audience CTA. Prefer conversational Sinhala familiar in Sri Lanka. Keep the approved turn order and timings. Adjust inappropriate literal phrasing, date and proper-name pronunciation, and caption phrase breaks locally. Preserve the API draft and write a brief local review note. Do not make unmetered API calls for revisions.
+- Render synthesizes a separate natural take per host turn and keeps archive voices in the copied bed. Each Sinhala subtitle phrase is timed within the corresponding actual voiced turn using approximate proportional timing. Listen and inspect those cue transitions. Adjust the Sinhala wording or phrase breaks if timing or legibility is poor. A line that would need more than 1.12× tempo stops the run. Revise only that line while preserving meaning, keep the same run and cached work, and retry. Count all completed takes, including retakes. Keep the original footage order and timing.
+- Watch the whole build before delivery. Check Sinhala letters and ligatures at phone size and for fit/safe margins over the actual picture. Listen for natural pronunciation, correct voices, sync, balanced levels, and no English host bleed. Check title, opening, visual references, and closing against the approved cut. Record verified checks and the output digest locally in `review.json`. The status is `pass` only when `language`, `picture_alignment`, `captions_on_phone`, `audio`, and `tailnet_http` are all true. Include `output_sha256` and `private_url`.
+
+## Private owner delivery and measured cost
+
+Use the existing owner-accessible Tailscale Serve setup on busbar, or add a run-specific route without replacing other routes. Serve only the verified preview MP4 from a dedicated folder. Check the route, tailnet access, HTTPS MIME and playback byte ranges, and confirm that Funnel is disabled for the route. Keep the original episode, transcript receipts and keys outside the served directory. Use the resulting `https://busbar.<tailnet>.ts.net/<run-path>/sinhala-short.mp4` in `review.json` and the command below. Send once through authorized lab SMTP to the configured owner. Email includes the URL, captions, transcript, and incremental estimated API cost.
+
+```sh
+PYTHONPATH=src python3 tools/sinhala-short-lab/run_lab.py email <run-id> \
+  --link '<verified private HTTPS link>' --mail-config '<owner-only lab SMTP JSON>' \
+  --owner-config '<owner configuration JSON>'
+```
+
+`cost.json` totals actual provider-reported input, cached input, output and reasoning-token subset, and Azure synthesis characters (including completed retakes). Costs use documented OpenAI standard list rates and the Azure resource’s supplied rate. The sum estimates incremental API spend, excluding production’s existing English work, taxes and any unmetered cost. Compare with actual provider billing when available. Reconcile uncertain request or SMTP outcomes before retrying. Preserve per-run readback and receipts privately. Record only compact non-private test status, timings and cost in GitHub.
+
+Provider references: [OpenAI model and rates](https://developers.openai.com/api/docs/models/gpt-5.4-mini), [Azure Sinhala voices](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/language-support), [Azure REST speech](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/rest-text-to-speech), [Azure text-to-speech billing units](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/text-to-speech), [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve).

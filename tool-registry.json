@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-21",
+  "updated_at": "2026-12-23",
   "tools": [
     {
       "tool_id": "animated-feature-highlighter",
@@ -59,6 +59,22 @@
         "Linux rustc for the optional Python/Rust matrix"
       ],
       "integration_scope": "Lab-only finishing benchmark on a fixed cut. No production integration is requested."
+    },
+    {
+      "tool_id": "sinhala-short-lab",
+      "tool_directory": "tools/sinhala-short-lab",
+      "skill_directory": "skills/sinhala-short-lab",
+      "lab_version": "0.1.0",
+      "status": "experimental",
+      "lab_handoff_path": "docs/handoffs/sinhala-short-lab.md",
+      "dependencies": [
+        "Python 3.11+",
+        "FFmpeg/ffprobe with libx264 and libass",
+        "fontconfig and Noto Sans Sinhala",
+        "OpenAI Responses API and Azure Speech",
+        "owner-only Tailscale Serve and lab SMTP"
+      ],
+      "integration_scope": "One private Short dub on busbar. Busbar2 is a read-only source."
     }
   ]
 }
