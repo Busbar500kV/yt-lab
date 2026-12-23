@@ -1,6 +1,8 @@
 """Provider calls for the separate Sinhala channel pilot."""
 
 import json
+import mimetypes
+import uuid
 import re
 import unicodedata
 import urllib.error
@@ -130,6 +132,17 @@ class YouTube:
             media_body=MediaFileUpload(str(file), mimetype="application/octet-stream"),
         ).execute(num_retries=0)
 
+    def thumbnail(self, video_id, file):
+        from googleapiclient.http import MediaFileUpload
+
+        media = MediaFileUpload(str(file), mimetype=mimetypes.guess_type(file.name)[0])
+        result = self.service.thumbnails().set(videoId=video_id, media_body=media).execute(num_retries=0)
+        variants = [item["url"] for group in result.get("items", [])
+                    for item in group.values() if isinstance(item, dict) and item.get("url")]
+        if not variants:
+            raise ValueError("YouTube did not return a custom-thumbnail receipt")
+        return variants
+
     def publish(self, video_id, current, made_for_kids):
         status = {name: current[name] for name in (
             "license", "embeddable", "publicStatsViewable", "containsSyntheticMedia",
@@ -168,6 +181,94 @@ class Facebook:
                 return json.load(response)
         except urllib.error.HTTPError as error:
             raise RuntimeError(f"Facebook API returned HTTP {error.code}") from None
+
+    def upload_request(self, fields, *, attachment=None):
+        boundary = uuid.uuid4().hex
+        parts = []
+        for key, value in fields.items():
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode())
+        if attachment:
+            field, mime, data = attachment
+            parts.extend([
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="upload"\r\nContent-Type: {mime}\r\n\r\n'.encode(),
+                data, b"\r\n",
+            ])
+        parts.append(f"--{boundary}--\r\n".encode())
+        request = urllib.request.Request(
+            f"https://graph-video.facebook.com/{self.version}/{self.page}/videos",
+            b"".join(parts), headers={
+                "Authorization": "Bearer " + self.key,
+                "Content-Type": "multipart/form-data; boundary=" + boundary,
+            },
+        )
+        try:
+            with urllib.request.build_opener(NoRedirect()).open(request, timeout=120) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            raise RuntimeError(f"Facebook video API returned HTTP {error.code}") from None
+
+    def start_video(self, size):
+        result = self.upload_request({"upload_phase": "start", "file_size": size})
+        video_id = str(result.get("video_id", ""))
+        session = str(result.get("upload_session_id", ""))
+        if not video_id.isdecimal() or not session.isdecimal():
+            raise ValueError("Facebook video upload session has no valid identities")
+        return {"video_id": video_id, "session": session,
+                "start": int(result["start_offset"]), "end": int(result["end_offset"])}
+
+    def transfer_video(self, session, media, persist):
+        length = media.stat().st_size
+        with media.open("rb") as stream:
+            while session["start"] != session["end"]:
+                start, end = session["start"], session["end"]
+                if not 0 <= start < end <= length or end - start > 64 * 1024**2:
+                    raise ValueError("Facebook returned unsupported upload offsets")
+                stream.seek(start)
+                data = stream.read(end - start)
+                result = self.upload_request({
+                    "upload_phase": "transfer", "upload_session_id": session["session"], "start_offset": start,
+                }, attachment=("video_file_chunk", "video/mp4", data))
+                next_start, next_end = (int(result[name]) for name in ("start_offset", "end_offset"))
+                if not start < next_start <= length or not next_start <= next_end <= length:
+                    raise ValueError("Facebook returned non-progressing upload offsets")
+                session = {**session, "start": next_start, "end": next_end}
+                persist(session)
+        if session["start"] != length:
+            raise ValueError("Facebook did not acknowledge the complete MP4")
+        return session
+
+    def finish_video(self, session, job, thumbnail):
+        data = thumbnail.read_bytes()
+        result = self.upload_request({
+            "upload_phase": "finish", "upload_session_id": session["session"],
+            "title": job["title"], "description": job["facebook_message"], "published": "true",
+        }, attachment=("thumb", mimetypes.guess_type(thumbnail.name)[0], data))
+        if result.get("success") is not True:
+            raise ValueError("Facebook did not confirm the native video publish request")
+
+    def verify_video(self, video_id, title, description):
+        if not video_id.isdecimal():
+            raise ValueError("Invalid Facebook video identity")
+        item = self.request(video_id, {"fields": "id,from,title,description,status,picture,permalink_url"})
+        if item.get("id") != video_id or (item.get("from") or {}).get("id") != self.page:
+            raise ValueError("Facebook video readback does not belong to the Sinhala Page")
+        status = item.get("status") or {}
+        phase = status.get("publishing_phase") or {}
+        if status.get("video_status") == "error" or phase.get("publish_status") in ("error", "failed"):
+            raise ValueError("Facebook reported a video processing or publication failure")
+        if status.get("video_status") != "ready" or phase.get("publish_status") != "published":
+            return None
+        if item.get("title") != title or item.get("description") != description or not item.get("picture"):
+            raise ValueError("Facebook video title, description or thumbnail readback is incomplete")
+        permalink = item.get("permalink_url")
+        if not isinstance(permalink, str) or not permalink:
+            raise ValueError("Facebook did not return a video permalink")
+        if permalink.startswith("/") and not permalink.startswith("//"):
+            permalink = "https://www.facebook.com" + permalink
+        link = urllib.parse.urlsplit(permalink)
+        if link.scheme != "https" or link.hostname not in ("www.facebook.com", "facebook.com"):
+            raise ValueError("Facebook returned an unexpected video permalink")
+        return permalink
 
     def post(self, message, *, link=None):
         fields = {"message": message, "published": "true" if link else "false"}

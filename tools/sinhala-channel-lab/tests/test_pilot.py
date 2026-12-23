@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from dashboard import dashboard
-from pilot import progress, queue, read, save, schedule, sha
+from pilot import bind_thumbnail, progress, queue, read, save, schedule, sha
 from providers import SHOW, channel_identity
 
 
@@ -70,6 +70,56 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(self.fb.post.call_count, 2)
         self.assertIn("https://www.youtube.com/watch?v=aaaaaaaaaaa", self.fb.post.call_args.kwargs["link"])
         self.assertIs(self.fb.verify.call_args.kwargs["public"], True)
+
+    def test_native_publication_reuses_private_video_and_waits_for_facebook(self):
+        from PIL import Image
+
+        state = self.prepare()
+        Image.new("RGB", (1280, 720), "black").save(self.job / "cover.jpg")
+        bind_thumbnail(self.job, "cover.jpg")
+        cover = "https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg"
+        self.yt.thumbnail.return_value = [cover]
+        self.yt.video.return_value["snippet"]["thumbnails"] = {"high": {"url": cover}}
+        self.assertEqual(self.tick()["thumbnail_status"], "verified")
+        self.yt.thumbnail.assert_called_once()
+        schedule(self.job, state["media_sha256"], (self.now + timedelta(minutes=1)).isoformat(),
+                 facebook=True, facebook_native=True, now=self.now)
+        session = {"video_id": "900", "session": "123", "start": 0, "end": 12}
+        self.fb.start_video.return_value = session
+        self.fb.transfer_video.return_value = session
+        self.fb.verify_video.return_value = None
+        self.assertEqual(self.tick(1)["state"], "publish_started")
+        self.fb.start_video.assert_not_called()
+        self.yt.video.return_value["status"]["privacyStatus"] = "public"
+        self.assertEqual(self.tick(2)["state"], "facebook_video_processing")
+        self.fb.finish_video.assert_called_once()
+        self.assertEqual(self.fb.finish_video.call_args.args[-1].name, "cover.jpg")
+        self.fb.verify_video.return_value = "https://www.facebook.com/watch/?v=900"
+        result = self.tick(3)
+        self.assertEqual(result["state"], "done")
+        self.assertIn("v=900", result["facebook_video_url"])
+        self.assertEqual(self.fb.post.call_count, 1)  # Only the existing draft.
+        self.yt.upload.assert_called_once()
+        self.fb.finish_video.assert_called_once()
+
+    def test_native_release_stops_when_bound_thumbnail_changes(self):
+        from PIL import Image
+
+        state = self.prepare()
+        cover = self.job / "cover.jpg"
+        Image.new("RGB", (1280, 720), "black").save(cover)
+        bind_thumbnail(self.job, "cover.jpg")
+        url = "https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg"
+        self.yt.thumbnail.return_value = [url]
+        self.yt.video.return_value["snippet"]["thumbnails"] = {"high": {"url": url}}
+        self.tick()
+        schedule(self.job, state["media_sha256"], (self.now + timedelta(minutes=1)).isoformat(),
+                 facebook=True, facebook_native=True, now=self.now)
+        Image.new("RGB", (1280, 720), "red").save(cover)
+        with self.assertRaisesRegex(ValueError, "thumbnail changed"):
+            self.tick(1)
+        self.yt.publish.assert_not_called()
+        self.fb.start_video.assert_not_called()
 
     def test_upload_unknown_reconciles_without_repeating(self):
         queue(self.job, self.cfg)

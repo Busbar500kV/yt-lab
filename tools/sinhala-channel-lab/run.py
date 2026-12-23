@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from dashboard import serve, snapshot
-from pilot import JOB_ID, config, progress, queue, read, save, schedule
+from pilot import JOB_ID, bind_thumbnail, config, progress, queue, read, save, schedule, verify_inputs
+from thumbnail import make_cover
 from providers import Facebook, GOOGLE_SCOPES, YouTube, channel_identity, connect_youtube, secret_file
 
 
@@ -103,6 +104,12 @@ def main():
     release.add_argument("--release-sha", required=True)
     release.add_argument("--at", required=True)
     release.add_argument("--facebook", action="store_true")
+    release.add_argument("--facebook-native", action="store_true")
+    thumb = sub.add_parser("thumbnail")
+    thumb.add_argument("job")
+    thumb.add_argument("--filename", default="cover.jpg")
+    thumb.add_argument("--seconds", type=float)
+    thumb.add_argument("--headline")
     cancel = sub.add_parser("unschedule")
     cancel.add_argument("job")
     dashboard = sub.add_parser("dashboard")
@@ -134,12 +141,23 @@ def main():
             elif args.action == "schedule":
                 schedule(
                     job_dir(root, args.job), args.release_sha, args.at,
-                    facebook=args.facebook, now=datetime.now(timezone.utc),
+                    facebook=args.facebook or args.facebook_native, facebook_native=args.facebook_native,
+                    now=datetime.now(timezone.utc),
                 )
+            elif args.action == "thumbnail":
+                directory = job_dir(root, args.job)
+                if Path(args.filename).name != args.filename or Path(args.filename).suffix.lower() not in (".jpg", ".jpeg", ".png"):
+                    parser.error("Use a JPEG or PNG filename inside the current job")
+                if args.seconds is not None:
+                    if not args.headline or Path(args.filename).suffix.lower() not in (".jpg", ".jpeg"):
+                        parser.error("Generate a JPEG with a short Sinhala headline")
+                    media, _ = verify_inputs(directory, read(directory / "state.json"))
+                    make_cover(media, directory / args.filename, args.seconds, args.headline)
+                bind_thumbnail(directory, args.filename)
             elif args.action == "unschedule":
                 path = job_dir(root, args.job) / "state.json"
                 row = read(path)
-                if row["state"] != "scheduled":
+                if row["state"] not in ("scheduled", "native_scheduled"):
                     raise ValueError("Only a job before any public operation can be unscheduled")
                 row.pop("release")
                 row.update(state="private_verified", detail="Schedule withdrawn; the upload remains private")

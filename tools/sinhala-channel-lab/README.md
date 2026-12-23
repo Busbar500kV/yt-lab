@@ -1,4 +1,4 @@
-# සාමා අමර කතා channel pilot · 0.1.0
+# සාමා අමර කතා channel pilot · 0.2.0
 
 Run this on **busbar**, in the existing Busbar Codex lab workflow. This pilot
 covers destination setup, private YouTube upload, timed Sinhala captions,
@@ -139,3 +139,53 @@ References: [YouTube channel identity](https://developers.google.com/youtube/v3/
 [Google Desktop OAuth](https://developers.google.com/identity/protocols/oauth2/native-app),
 [Facebook Page feed](https://developers.facebook.com/docs/graph-api/reference/page/feed/),
 [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve).
+
+## Public Test 4 on both platforms
+
+The owner's public-test request authorizes promotion of the existing private
+Test 4 upload and **one native documentary upload** to the pinned Sinhala
+SignalBrief Facebook Page. The text-only Facebook draft remains as the
+private canary record. Reuse the same job and private YouTube video ID.
+
+Select a representative, rights-cleared frame from Test 4 and a short
+Sinhala headline. Either stage a known 16:9 thumbnail in the job directory
+and bind it, or generate the cover from the exact documentary with Noto Sans
+Sinhala:
+
+```bash
+"$p" tools/sinhala-channel-lab/run.py thumbnail <existing-job> \
+  --seconds <selected-frame-time> --headline '<short Sinhala title>' --filename cover.jpg
+"$p" tools/sinhala-channel-lab/run.py tick
+```
+
+Inspect the cover at phone size. If using an existing inspected JPEG or PNG,
+run the same thumbnail command with `--filename` and no frame options. The
+worker attaches the verified cover while YouTube is still private, records
+the thumbnail API response and checks readback. Check actual rendered
+Sinhala, crop and title before scheduling. If the channel cannot set a custom
+thumbnail yet, report that provider blocker and keep the upload private.
+
+After the private state and cover both verify, schedule the authorized
+public test for the next immediate local worker opportunity:
+
+```bash
+"$p" tools/sinhala-channel-lab/run.py schedule <existing-job> \
+  --release-sha '<verified Test 4 SHA-256>' --at '<near-future timestamp with UTC offset>' \
+  --facebook-native
+```
+
+Restart only the lab watcher on the reviewed code before scheduling and run it
+through completion. It verifies public YouTube
+playback eligibility first, then uploads the same MP4 to the Sinhala Page
+and supplies the identical thumbnail at Facebook finish. It records
+Facebook's upload offsets before advancing, preserves the video ID during
+processing, and never initiates a fresh public creation to resolve an
+uncertain finish. The original draft is preserved. Report the public URLs
+only after public/ready readback on the exact destinations. Confirm the
+YouTube thumbnail and Sinhala caption track, then check the native Facebook
+video's published status, duration and cover on the Page. Record partial
+success on exactly the provider that completed. No links to private
+previews or secrets belong in GitHub.
+
+[YouTube custom thumbnails](https://developers.google.com/youtube/data/reference/rest/v3/thumbnails/set) ·
+[Meta native Page videos and thumbnail field](https://developers.facebook.com/docs/graph-api/reference/page/videos/).

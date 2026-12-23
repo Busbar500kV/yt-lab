@@ -5,6 +5,9 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from thumbnail import image_details
 
 
 JOB_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -111,7 +114,37 @@ def queue(directory, cfg, *, facebook_draft=False):
     return state
 
 
-def schedule(directory, release_sha, publish_at, *, facebook, now):
+def bind_thumbnail(directory, name):
+    path = directory / "state.json"
+    state = read(path)
+    if state["state"] != "private_verified":
+        raise ValueError("Bind the cover while the exact YouTube video is private and verified")
+    verify_inputs(directory, state)
+    asset = safe_asset(directory, name)
+    image_details(asset)
+    state.update(thumbnail=name, thumbnail_sha256=sha(asset), thumbnail_status="pending")
+    state.pop("thumbnail_receipt", None)
+    save(path, state)
+
+
+def thumbnail_asset(directory, state):
+    asset = safe_asset(directory, state["thumbnail"])
+    if sha(asset) != state["thumbnail_sha256"]:
+        raise ValueError("The custom thumbnail changed after selection")
+    return asset
+
+
+def thumbnail_visible(video, receipt):
+    def normalized(url):
+        parts = urlsplit(url)
+        return parts.scheme, parts.netloc, parts.path
+
+    thumbs = video.get("snippet", {}).get("thumbnails", {})
+    available = {normalized(data["url"]) for data in thumbs.values() if data.get("url")}
+    return bool(available.intersection(normalized(u) for u in receipt))
+
+
+def schedule(directory, release_sha, publish_at, *, facebook, now, facebook_native=False):
     path = directory / "state.json"
     state = read(path)
     target_time = time_value(publish_at)
@@ -124,12 +157,21 @@ def schedule(directory, release_sha, publish_at, *, facebook, now):
     verify_inputs(directory, state)
     if facebook and state["facebook_draft"] != "verified":
         raise ValueError("Verify the Sinhala SignalBrief draft before enabling the public Page post")
+    if facebook_native and not facebook:
+        raise ValueError("Select the Facebook destination for a native video")
+    if state.get("thumbnail"):
+        thumbnail_asset(directory, state)
+        if state.get("thumbnail_status") != "verified":
+            raise ValueError("Verify the custom YouTube thumbnail before scheduling")
+    elif facebook_native:
+        raise ValueError("Bind and verify the requested thumbnail first")
     state["release"] = {
         "at": target_time.isoformat(), "media_sha256": release_sha,
         "caption_sha256": state["caption_sha256"], "manifest_sha256": state["manifest_sha256"],
         "video_id": state["video_id"], "targets": state["targets"], "facebook": facebook,
+        "facebook_native": facebook_native, "thumbnail_sha256": state.get("thumbnail_sha256"),
     }
-    state["state"] = "scheduled"
+    state["state"] = "native_scheduled" if facebook_native else "scheduled"
     save(path, state)
 
 
@@ -179,7 +221,7 @@ def progress(directory, cfg, youtube, get_facebook, now):
     if status.get("uploadStatus") in ("failed", "rejected", "deleted") or processing in ("failed", "terminated"):
         record(state="held", detail="YouTube rejected or failed to process this exact upload")
         return state
-    if stage in ("uploaded", "caption_started", "caption_wait", "private_verified", "scheduled") and (
+    if stage in ("uploaded", "caption_started", "caption_wait", "private_verified", "scheduled", "native_scheduled") and (
         privacy != "private" or status.get("publishAt")
     ):
         raise ValueError("The test upload is no longer private and unscheduled")
@@ -207,6 +249,20 @@ def progress(directory, cfg, youtube, get_facebook, now):
         record(state="private_verified", caption_id=track["id"], detail="Private video and Sinhala caption track verified")
         stage = "private_verified"
 
+    if stage == "private_verified" and state.get("thumbnail") and state["thumbnail_status"] != "verified":
+        asset = thumbnail_asset(directory, state)
+        if state["thumbnail_status"] == "pending":
+            record(thumbnail_status="started", detail="Setting the custom cover on the private YouTube upload")
+            record(thumbnail_receipt=youtube.thumbnail(state["video_id"], asset), thumbnail_status="readback")
+        if not state.get("thumbnail_receipt"):
+            record(detail="YouTube thumbnail outcome is uncertain; reconcile it before publishing")
+            return state
+        current = youtube.video(state["video_id"], state["marker"])
+        if not thumbnail_visible(current, state["thumbnail_receipt"]):
+            record(detail="Waiting for YouTube to serve the selected thumbnail")
+            return state
+        record(thumbnail_status="verified", detail="Private video, Sinhala captions and custom cover verified")
+
     if stage == "private_verified" and state["want_facebook_draft"] and state["facebook_draft"] != "verified":
         facebook = get_facebook()
         if facebook.identity["id"] != state["targets"]["page_id"]:
@@ -223,19 +279,26 @@ def progress(directory, cfg, youtube, get_facebook, now):
         record(facebook_draft="verified", detail="Private upload, Sinhala captions and unpublished Page draft verified")
         return state
 
-    if stage in ("scheduled", "publish_started", "facebook_started"):
+    if stage in ("scheduled", "native_scheduled", "publish_started", "facebook_started",
+                 "facebook_video_starting", "facebook_video_transfer", "facebook_video_processing"):
         release = state["release"]
         if any(release[key] != state[key] for key in (
             "media_sha256", "caption_sha256", "manifest_sha256", "video_id", "targets",
         )):
             raise ValueError("The publication decision differs from this exact release")
+        if release.get("thumbnail_sha256") != state.get("thumbnail_sha256"):
+            raise ValueError("The release decision differs from the selected thumbnail")
         if now < time_value(release["at"]):
             return state
-        if stage == "scheduled":
+        if stage in ("scheduled", "native_scheduled"):
             verify_inputs(directory, state)
             track = youtube.find_caption(state["video_id"], state["caption_name"])
             if not track or track["id"] != state["caption_id"] or track["snippet"]["status"] != "serving":
                 raise ValueError("The exact Sinhala captions must still be serving before release")
+            if state.get("thumbnail"):
+                thumbnail_asset(directory, state)
+                if not thumbnail_visible(video, state["thumbnail_receipt"]):
+                    raise ValueError("The verified custom cover is missing from YouTube readback")
             # Check the second destination before authorizing the first public mutation.
             if release["facebook"] and get_facebook().identity["id"] != state["targets"]["page_id"]:
                 raise ValueError("The approved Sinhala Page changed")
@@ -252,6 +315,29 @@ def progress(directory, cfg, youtube, get_facebook, now):
         facebook = get_facebook()
         if facebook.identity["id"] != state["targets"]["page_id"]:
             raise ValueError("The approved Sinhala Page changed")
+        if release.get("facebook_native"):
+            media, _ = verify_inputs(directory, state)
+            cover = thumbnail_asset(directory, state)
+            if stage in ("scheduled", "native_scheduled", "publish_started"):
+                record(state="facebook_video_starting", detail="Starting the native Sinhala Facebook video upload")
+                session = facebook.start_video(media.stat().st_size)
+                record(state="facebook_video_transfer", facebook_video_session=session)
+                stage = "facebook_video_transfer"
+            if stage == "facebook_video_starting":
+                record(detail="Facebook video start outcome is unresolved; inspect the Page before any new upload")
+                return state
+            session = state["facebook_video_session"]
+            if stage == "facebook_video_transfer":
+                session = facebook.transfer_video(session, media, lambda s: record(facebook_video_session=s))
+                record(state="facebook_video_processing", detail="Finishing the native Facebook video with its cover")
+                facebook.finish_video(session, state, cover)
+            permalink = facebook.verify_video(session["video_id"], state["title"], state["facebook_message"])
+            if not permalink:
+                record(detail="Waiting for native Facebook video publication readback")
+                return state
+            record(state="done", facebook_video_url=permalink,
+                   detail="Public YouTube and native Sinhala SignalBrief video verified")
+            return state
         link = f"https://www.youtube.com/watch?v={state['video_id']}"
         text = f"{state['facebook_message']}\n\n{link}"
         if stage != "facebook_started":

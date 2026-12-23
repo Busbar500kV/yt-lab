@@ -80,7 +80,7 @@
       "tool_id": "sinhala-channel-lab",
       "tool_directory": "tools/sinhala-channel-lab",
       "skill_directory": "skills/sinhala-channel-lab",
-      "lab_version": "0.1.0",
+      "lab_version": "0.2.0",
       "status": "experimental",
       "lab_handoff_path": "docs/handoffs/sinhala-channel-lab.md",
       "dependencies": [

@@ -35,8 +35,9 @@ a{color:var(--accent)}a:focus-visible{outline:2px solid var(--accent)}@media(max
 LABELS = {
     "queued": "Queued", "upload_started": "Upload reconciliation", "uploaded": "YouTube processing",
     "caption_started": "Caption reconciliation", "caption_wait": "Caption processing",
-    "private_verified": "Private review ready", "scheduled": "Scheduled", "publish_started": "Publishing",
-    "facebook_started": "Page verification", "done": "Published", "held": "Held",
+    "private_verified": "Private review ready", "scheduled": "Scheduled", "native_scheduled": "Scheduled on both platforms", "publish_started": "Publishing",
+    "facebook_started": "Page verification", "facebook_video_starting": "Facebook upload reconciliation",
+    "facebook_video_transfer": "Uploading to Facebook", "facebook_video_processing": "Facebook processing", "done": "Published", "held": "Held",
 }
 FB_DRAFT = {
     "pending": "Waiting", "started": "Needs reconciliation", "readback": "Verifying",
@@ -83,9 +84,13 @@ def dashboard(root):
         when = f'<p>Release <time>{esc(release["at"])}</time></p>' if "at" in release else ""
         draft = FB_DRAFT.get(job.get("facebook_draft"))
         page = f'<p class="muted">Sinhala SignalBrief draft · {draft}</p>' if draft else ""
+        cover = '<p class="muted">Custom YouTube thumbnail verified</p>' if job.get("thumbnail_status") == "verified" else ""
+        facebook_video = job.get("facebook_video_url", "")
+        facebook = (f'<p><a href="{esc(facebook_video)}" rel="noreferrer">Open on Facebook</a></p>'
+                    if facebook_video.startswith("https://www.facebook.com/") else "")
         cards.append(
-            f'<article class="card job"><div><h3>{esc(job.get("title"))}</h3>{page}{when}'
-            f'<p class="muted">{esc(job.get("detail") or "Waiting for the worker")}</p>{watch_link(job)}</div>'
+            f'<article class="card job"><div><h3>{esc(job.get("title"))}</h3>{page}{cover}{when}'
+            f'<p class="muted">{esc(job.get("detail") or "Waiting for the worker")}</p>{watch_link(job)}{facebook}</div>'
             f'<div><span class="badge {class_name}">{esc(LABELS.get(state, state))}</span></div></article>'
         )
     listing = "".join(cards) or '<div class="card"><p>No episodes have been queued.</p></div>'
