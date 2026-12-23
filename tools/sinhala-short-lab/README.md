@@ -1,4 +1,4 @@
-# Sinhala Short lab 0.1.2
+# Sinhala Short lab 0.2.0
 
 One private test for **සාමා අමර කතා**. Dub the selected Maya & Alex Short in spoken Sri Lankan Sinhala. Preserve the approved story and portrait picture timeline. Maya becomes **සාමා** and Alex becomes **අමර**. Build and mail from **busbar** using the existing Busbar Codex session. Read the English source from **busbar2** using the existing authorized read-only access.
 
@@ -89,3 +89,80 @@ PYTHONPATH=src python3 tools/sinhala-short-lab/run_lab.py email <run-id> \
 `cost.json` totals actual provider-reported input, cached input, output and reasoning-token subset, and Azure synthesis characters (including completed retakes). Costs use documented OpenAI standard list rates and the Azure resource’s supplied rate. The sum estimates incremental API spend, excluding production’s existing English work, taxes and any unmetered cost. Compare with actual provider billing when available. Reconcile uncertain request or SMTP outcomes before retrying. Preserve per-run readback and receipts privately. Record only compact non-private test status, timings and cost in GitHub.
 
 Provider references: [OpenAI model and rates](https://developers.openai.com/api/docs/models/gpt-5.4-mini), [Azure Sinhala voices](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/language-support), [Azure REST speech](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/rest-text-to-speech), [Azure text-to-speech billing units](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/text-to-speech), [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve).
+
+## Test 2 — Radio adaptation of the same Short
+
+The comparison uses the same English release, picture timeline and background
+audio. The first private video, route, transcript and receipt remain where
+they are. Create a second run from the first preview. Copy the source
+snapshot and save the first preview's digest and link as comparison metadata.
+The request cache, Sinhala materials, preview and send receipt belong to the new run.
+
+```sh
+PYTHONPATH=src python3 tools/sinhala-short-lab/run_lab.py fork <test-2-run> --baseline-run <test-1-run>
+PYTHONPATH=src python3 tools/sinhala-short-lab/run_lab.py translate <test-2-run>
+PYTHONPATH=src python3 tools/sinhala-short-lab/run_lab.py audition <test-2-run> --speech-backend eleven --audition-turn <question-id> --audition-turn <name-or-date-id>
+PYTHONPATH=src python3 tools/sinhala-short-lab/run_lab.py render <test-2-run> --speech-backend eleven
+```
+
+A comparison run sends the complete timed English exchange to OpenAI
+`gpt-6.3-astra` in one Responses request with [standing character and
+direction notes](radio-direction.md). Review the Sinhala as one conversation.
+Verify relationships between turns and keep the same events, speakers,
+factual meaning, visual cues and closing invitation. The structured output
+keeps the two hosts separate by speaker and turn ID. Tone markers and an
+optional intentional interior break go to the speech API separately from
+plain caption and transcript text. Update the local `reviewed.json` before
+audition if any Sinhala slips into a literary or translated register.
+
+### Voice selection and audition
+
+- **Eleven v4** is the first choice for this test. Use an authorized
+  `ELEVENLABS_API_KEY` on busbar and choose two distinct Sinhala-capable voices
+  from the account's voice library. Set `ELEVENLABS_SAAMA_VOICE_ID` and
+  `ELEVENLABS_AMARA_VOICE_ID`. Audition on this dialogue. For සාමා choose
+  crisp articulation, a brighter tone and a natural question melody.
+  For අමර choose clear, warm and relaxed explanation and ask for careful
+  delivery of the difficult name and year. Use voices with rights for this
+  private test and avoid custom surcharges unless the effective price is
+  recorded. The wrapper uses the current official `eleven_v4` Create Speech
+  route with `si` and surrounding turns for context.
+- **Gemini 3.8 Flash TTS** is an alternative where busbar already has an
+  authorized, billed Google Agent Platform project. Use
+  `--speech-backend gemini` for audition and render, an existing gcloud
+  application-default login, `GEMINI_TTS_PROJECT`, and distinct
+  `GEMINI_SAAMA_VOICE` and `GEMINI_AMARA_VOICE` names. The wrapper uses
+  Agent Platform `generateContent` and sends performance directions separately
+  from the target transcript within the request.
+- **Dialog / University of Moratuwa SinhalaVITS** is the local candidate to
+  audition if expressive APIs are unavailable. The lab's original Piper
+  Dilu/Ashoka pairing is the comparison baseline. For a local model
+  comparison, pin weights, record the license and listen to the same actual
+  Sinhala lines. Keep external credentials, model weights and samples out
+  of Git. Report the best authorized candidate actually available on busbar.
+
+Review the actual audio for sharpness without harshness, question intonation,
+pauses within and between turns, pronunciation, omitted words, and sync.
+Keep natural spaces within the frozen cut. Use the last recorded draft as
+a comparison, not as a script template. If using an authorized audio-review
+API, log its provider receipt and any separate cost. Disclose whether the
+voice assessment was by ear, model-assisted, or reserved for the owner.
+
+Finish to a separate owner-only Serve route. Confirm playback, picture and
+audio duration, early and late dialogue, and caption fit before sending one
+**Test 2** email through the existing email command. It can include both
+links when both are on the same owner-only host. Share two or three
+timestamps for the comparison. Meter Test 2 independently and include a
+short comparison with Test 1's cost when known. Never replace or remove the
+first preview's files, receipt, or route.
+
+### Research references
+
+[OpenAI GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra),
+[Eleven v4 Sinhala support](https://elevenlabs.io/docs/overview/models),
+[Eleven audio tags](https://elevenlabs.io/docs/help-center/product/core-capabilities/text-to-speech/how-do-audio-tags-work-with-eleven-v3-and-v4),
+[Eleven voice search](https://elevenlabs.io/docs/api-reference/voices/voice-library/get-shared),
+[Eleven pricing](https://elevenlabs.io/pricing/api),
+[Gemini 3.8 Flash TTS](https://docs.cloud.google.com/gemini/platform/models/text-to-speech),
+[Google pricing](https://cloud.google.com/model-garden/pricing),
+[Dialog / University of Moratuwa release](https://dialog.lk/news/dialog-and-university-of-moratuwa-mobile-communications-research-lab-launch-sinhalavits?language=en).

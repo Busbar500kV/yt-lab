@@ -1,16 +1,20 @@
+import json
+import math
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 import wave
+from array import array
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from providers import cached_call, cost, validate_translation
-from run_lab import check_font, deliver, render
+from expressive import build_payload
+from providers import cached_call, cost, translation_payload, validate_translation
+from run_lab import check_font, deliver, fork_run, pcm, render
 from source import canonical_digest, digest, load_bundle, read, write
 
 
@@ -105,6 +109,44 @@ class SinhalaLabTests(unittest.TestCase):
         self.assertIn("Voice naturalness is for your listening review", body)
         self.assertNotIn("listening check passed", body)
 
+    def test_radio_pass_binds_speakers_and_uses_full_context_and_separate_performance_tags(self):
+        source = [{"id": "a", "speaker": "maya", "english": "What happened next?"},
+                  {"id": "b", "speaker": "alex", "english": "Here is what happened."}]
+        payload = translation_payload(source, radio=True)
+        self.assertEqual(json.loads(payload["input"])["complete_conversation"], source)
+        self.assertEqual(payload["model"], "gpt-6.3-astra")
+        self.assertIn("සාමා (Maya)", payload["instructions"])
+        self.assertIn("අමර (Alex)", payload["instructions"])
+        rows = [
+            {"id": "a", "speaker": "maya", "phrases": ["ඊට පස්සේ", "මොකද වුණේ?"],
+             "delivery": "curious", "pause_after": [1]},
+            {"id": "b", "speaker": "alex", "phrases": ["සිද්ධ වුණේ මෙහෙමයි."],
+             "delivery": "warm", "pause_after": []},
+        ]
+        self.assertEqual(validate_translation(source, {"events": rows}, radio=True), rows)
+        speech = build_payload(rows, 1)
+        self.assertEqual(speech["text"], "[curious] ඊට පස්සේ [pause] මොකද වුණේ?")
+        self.assertEqual(speech["next_text"], "සිද්ධ වුණේ මෙහෙමයි.")
+        self.assertEqual(speech["language_code"], "si")
+        self.assertNotIn("[pause]", " ".join(rows[0]["phrases"]))
+        rows[0]["speaker"] = "alex"
+        with self.assertRaisesRegex(ValueError, "speaker"):
+            validate_translation(source, {"events": rows}, radio=True)
+
+    def test_radio_cost_charges_the_reported_speech_usage_and_astra_rates(self):
+        for name, receipt in {
+            "astra": {"provider": "openai", "model": "gpt-6.3-astra",
+                      "usage": {"input_tokens": 1000, "output_tokens": 500}},
+            "eleven": {"provider": "eleven", "billable_characters": 1000},
+            "gemini": {"provider": "gemini", "input_tokens": 1000, "output_audio_tokens": 2000,
+                       "utc_date": "2026-12-23"},
+        }.items():
+            write(self.root / f"{name}.json", {"status": "completed", **receipt})
+        outcome = cost(self.root, None)
+        self.assertEqual(Decimal(outcome["total_estimated_usd"]), Decimal("0.1265"))
+        self.assertEqual(outcome["eleven_billable_characters"], 1000)
+        self.assertEqual(outcome["gemini_output_audio_tokens"], 2000)
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("fc-list"), "needs FFmpeg and fontconfig")
     def test_approved_portrait_dub_and_caption_render_with_no_paid_calls(self):
         try:
@@ -114,13 +156,13 @@ class SinhalaLabTests(unittest.TestCase):
         bundle = self.root / "source"
         bundle.mkdir()
         picture = bundle / "picture.mp4"
-        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=180x320:r=24:d=3",
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=180x320:r=24:d=7",
                         "-c:v", "libx264", "-pix_fmt", "yuv420p", str(picture)], check=True)
         script = {"segments": [{"id": "turn1", "character_id": "alex", "text": "It starts here."},
                                {"id": "turn2", "character_id": "maya", "text": "Why here?"}]}
-        timeline = {"format": {"duration_seconds": 3}, "audio": {"narration_segments": [
+        timeline = {"format": {"duration_seconds": 7}, "audio": {"narration_segments": [
             {"segment_id": "n-turn1", "start_seconds": .15, "end_seconds": 1.3, "transcript": "It starts here."},
-            {"segment_id": "n-turn2", "start_seconds": 1.55, "end_seconds": 2.8, "transcript": "Why here?"},
+            {"segment_id": "n-turn2", "start_seconds": 5.55, "end_seconds": 6.8, "transcript": "Why here?"},
         ]}}
         write(bundle / "script.json", script)
         write(bundle / "timeline.json", timeline)
@@ -140,7 +182,7 @@ class SinhalaLabTests(unittest.TestCase):
         mock_wav = self.root / "mock.wav"
         with wave.open(str(mock_wav), "wb") as stream:
             stream.setparams((1, 2, 24000, 0, "NONE", ""))
-            stream.writeframes((b"\x01\x00\xff\xff" * 1200) * 6)
+            stream.writeframes(array("h", (round(6000 * math.sin(i * .115)) for i in range(12000))).tobytes())
         src = load_bundle(bundle)
         # A private lab selection keeps the real review-ready record byte-for-byte.
         record = read(bundle / "project.json")
@@ -171,9 +213,20 @@ class SinhalaLabTests(unittest.TestCase):
         azure.assert_not_called()
         self.assertEqual([role for role, _ in calls], ["alex", "maya"])
         self.assertEqual(read(self.root / "build.json")["speech_backend"], "piper")
+        final_audio = array("h", pcm(self.root / "sinhala-short.mp4"))
+        self.assertGreater(max(map(abs, final_audio[268800:285000])), 100)
+        self.assertGreaterEqual(len(final_audio), 7 * 48000 - 1024)
         self.assertIn("මෙතැනින්ම ඇයි?", (self.root / "sinhala.srt").read_text(encoding="utf-8"))
         self.assertEqual(read(self.root / "build.json")["source"]["release_id"], "rc-001")
         self.assertEqual(read(self.root / "build.json")["output_sha256"], digest(self.root / "sinhala-short.mp4"))
+        write(self.root / "review.json", {"private_url": "https://busbar.test.ts.net/test1/sinhala-short.mp4"})
+        comparison = self.root / "test2"
+        fork_run(self.root, comparison)
+        self.assertFalse((comparison / "sinhala-short.mp4").exists())
+        self.assertFalse((comparison / "mail.json").exists())
+        self.assertEqual(load_bundle(comparison / "source"), src)
+        write(comparison / "source" / "script.json", {"segments": []})
+        self.assertEqual(load_bundle(bundle), src)
         write(bundle / "script.json", {"segments": []})
         with self.assertRaisesRegex(ValueError, "script.json"):
             load_bundle(bundle)

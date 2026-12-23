@@ -8,3 +8,7 @@ For this run, approved lab text is already on busbar. If Azure is unavailable,
 follow the runbook's local Piper path using the same frozen media, reviewed
 Sinhala and usage ledger. Audition both voices before rendering and document any listening findings. If the test host cannot listen, send the
 technically verified preview for owner listening and label the voice check pending.
+
+For the requested second test, follow the runbook's radio adaptation and
+voice comparison. The original sample and route are the reference and stay
+available. Use a separate run and mail receipt for the authorized second email.

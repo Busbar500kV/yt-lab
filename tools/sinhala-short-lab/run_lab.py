@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import unicodedata
 import wave
 from decimal import Decimal
@@ -17,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from providers import NAMES, SHOW, cost, synthesize, translate, validate_translation
+from expressive import ExpressiveSpeech, GeminiSpeech
 from piper_local import LocalSpeech
 from source import digest, load_bundle, probe, read, write
 
@@ -45,11 +47,11 @@ def caption_lines(phrase):
     lines = [""]
     for word in phrase.split():
         joined = (lines[-1] + " " + word).strip()
-        if lines[-1] and display_width(joined) > 30:
+        if lines[-1] and display_width(joined) > 26:
             lines.append(word)
         else:
             lines[-1] = joined
-    if len(lines) > 2 or any(display_width(line) > 30 for line in lines):
+    if len(lines) > 2 or any(display_width(line) > 26 for line in lines):
         raise ValueError(f"Caption phrase needs a shorter split: {phrase}")
     return lines
 
@@ -78,8 +80,8 @@ def check_font():
         raise RuntimeError("The busbar FFmpeg build needs the libass filter")
 
 
-def check_translation(source, reviewed):
-    translations = validate_translation(source["dialogue"], read(reviewed))
+def check_translation(source, reviewed, *, radio=False):
+    translations = validate_translation(source["dialogue"], read(reviewed), radio=radio)
     for row in translations:
         for phrase in row["phrases"]:
             caption_lines(phrase)
@@ -103,7 +105,7 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Caption,Noto Sans Sinhala,55,&H00FFFFFF,&H00FFFFFF,&H00222222,&H70000000,0,0,0,0,100,100,0,0,1,4,1,2,84,140,285,1
+Style: Caption,Noto Sans Sinhala,48,&H00FFFFFF,&H00FFFFFF,&H00222222,&H70000000,0,0,0,0,100,100,0,0,1,4,1,2,84,140,285,1
 Style: Brand,Noto Sans Sinhala,39,&H00FFFFFF,&H00FFFFFF,&H00222222,&H70000000,0,0,0,0,100,100,0,0,1,3,1,7,64,70,110,1
 
 [Events]
@@ -116,19 +118,70 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     (directory / "sinhala.ass").write_text(header + "\n".join(events) + "\n", encoding="utf-8")
 
 
+AUDIO_RATE = 48000
+
+
+def pcm(path):
+    return subprocess.check_output([
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path),
+        "-map", "0:a:0", "-ac", "1", "-ar", str(AUDIO_RATE), "-f", "s16le", "-",
+    ])
+
+
+def tempo_pcm(data, speed):
+    if speed == 1:
+        return data
+    return subprocess.run([
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "s16le", "-ac", "1",
+        "-ar", str(AUDIO_RATE), "-i", "pipe:0", "-af", f"atempo={speed:.6f}",
+        "-f", "s16le", "-",
+    ], input=data, stdout=subprocess.PIPE, check=True).stdout
+
+
+def write_narration(path, samples):
+    with wave.open(str(path), "wb") as stream:
+        stream.setparams((1, 2, AUDIO_RATE, 0, "NONE", "not compressed"))
+        stream.writeframes(samples)
+
+
+def fork_run(baseline, directory):
+    preview = baseline / "sinhala-short.mp4"
+    build = read(baseline / "build.json")
+    if digest(preview) != build["output_sha256"]:
+        raise ValueError("Original comparison preview differs from its build record")
+    source = load_bundle(baseline / "source")
+    if source["release_sha256"] != build["source"]["release_sha256"]:
+        raise ValueError("Baseline preview and frozen source identify different releases")
+    if directory.exists():
+        raise ValueError("The second test needs its own new run ID")
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    source_bytes = sum(p.stat().st_size for p in (baseline / "source").rglob("*") if p.is_file())
+    if shutil.disk_usage(directory.parent).free < source_bytes + 2 * 1024**3:
+        raise RuntimeError("Insufficient disk space to copy the baseline without using the render reserve")
+    with tempfile.TemporaryDirectory(dir=directory.parent) as working:
+        staged = Path(working) / "run"
+        staged.mkdir()
+        # Isolate the files as well as the receipts and the Serve route.
+        shutil.copytree(baseline / "source", staged / "source")
+        review = read(baseline / "review.json")
+        write(staged / "comparison.json", {
+            "baseline_run": baseline.name, "baseline_sha256": build["output_sha256"],
+            "baseline_url": review.get("private_url"), "source_release_sha256": source["release_sha256"],
+        })
+        staged.rename(directory)
+
+
 def render(bundle, directory, source, translations, *, speech=None, backend="azure"):
     speech = speech or synthesize
     check_font()
     output = directory / "sinhala-short.mp4"
     if output.exists():
         raise ValueError("This run already has a rendered preview")
-    args = ["-i", str(bundle / "picture.mp4")]
-    filters = []
-    labels = []
+    duration = source["duration"]
+    narration = bytearray(round(duration * AUDIO_RATE) * 2)
     cue_report = []
     subtitle_cues = []
     transcript = []
-    index = 1
     for event_index, (event, translation) in enumerate(zip(source["dialogue"], translations), 1):
         phrases = translation["phrases"]
         text = " ".join(phrases)
@@ -137,37 +190,43 @@ def render(bundle, directory, source, translations, *, speech=None, backend="azu
         slot_ms = end - start
         speed = 1.0
         if role != "source":
-            wav = speech(directory / "requests", event_index, role, text)
-            with wave.open(str(wav), "rb") as sample:
-                ms = math.ceil(1000 * sample.getnframes() / sample.getframerate())
+            take = speech(directory / "requests", event_index, role, text)
+            recorded = pcm(take)
+            ms = math.ceil(1000 * len(recorded) / (2 * AUDIO_RATE))
+            if ms < 100 or not any(recorded):
+                raise ValueError(f"No usable narration for {event['id']}")
             speed = max(1.0, ms / max(1, slot_ms - 20))
             if speed > MAX_TEMPO:
                 raise ValueError(f"{event['id']} needs {speed:.2f}x playback. Shorten the Sinhala naturally before another render.")
-            args.extend(["-i", str(wav)])
-            filters.append(
-                f"[{index}:a]atempo={speed:.6f},apad,atrim=duration={slot_ms / 1000:.3f},"
-                f"aformat=sample_rates=48000:channel_layouts=stereo,adelay={start}:all=1[a{index}]"
-            )
-            labels.append(f"[a{index}]")
-            index += 1
-            end = min(end, start + round(ms / speed))
+            voiced = tempo_pcm(recorded, speed)
+            if len(voiced) > slot_ms * AUDIO_RATE * 2 // 1000:
+                raise RuntimeError(f"Voice take does not fit the approved interval for {event['id']}")
+            offset = start * AUDIO_RATE * 2 // 1000
+            narration[offset:offset + len(voiced)] = voiced
+            end = min(end, start + round(1000 * len(voiced) / (2 * AUDIO_RATE)))
         subtitle_cues.extend(subtitle_rows(phrases, start, end))
         cue_report.append({"id": event["id"], "speaker": role, "start_ms": start, "end_ms": end,
                            "tempo": round(speed, 4)})
         transcript.append(f"{NAMES[role]}\n{text}")
+    host_audio = directory / "host-voice.wav"
+    write_narration(host_audio, narration)
+    args = ["-i", str(bundle / "picture.mp4"), "-i", str(host_audio)]
     bed = bundle / "bed.wav"
     if bed.exists():
         args.extend(["-i", str(bed)])
-        labels.append(f"[{index}:a]")
-    duration = source["duration"]
-    filters.append("".join(labels) + f"amix=inputs={len(labels)}:normalize=0:duration=longest,"
-                   f"apad,atrim=duration={duration:.6f},loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[a]")
+        mix = (
+            "[1:a]aformat=sample_rates=48000:channel_layouts=stereo[voice];"
+            "[2:a]aformat=sample_rates=48000:channel_layouts=stereo[bed];"
+            "[voice][bed]amix=inputs=2:normalize=0:duration=first"
+        )
+    else:
+        mix = "[1:a]aformat=sample_rates=48000:channel_layouts=stereo"
+    mix += ",loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[a]"
     captions(directory, subtitle_cues, duration)
     (directory / "sinhala-transcript.txt").write_text(SHOW + "\n\n" + "\n\n".join(transcript) + "\n", encoding="utf-8")
-    (directory / "mix.filter").write_text(";\n".join(filters), encoding="utf-8")
     temporary = directory / "preview-building.mp4"
     ffmpeg(directory, "-filter_threads", "2", "-filter_complex_threads", "2", *args,
-           "-filter_complex_script", "mix.filter", "-map", "0:v:0", "-map", "[a]",
+           "-filter_complex", mix, "-map", "0:v:0", "-map", "[a]",
            "-vf", "ass=sinhala.ass", "-t", f"{duration:.6f}", "-c:v", "libx264", "-threads", "2",
            "-preset", "fast", "-crf", "19", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
            "-movflags", "+faststart", "-map_metadata", "-1", str(temporary))
@@ -180,9 +239,11 @@ def render(bundle, directory, source, translations, *, speech=None, backend="azu
     ) > 1 / source["fps"] + .04:
         raise RuntimeError("Preview geometry or duration moved away from the approved Short")
     ffmpeg(directory, "-xerror", "-i", str(temporary), "-f", "null", "-")
+    if len(pcm(temporary)) / (2 * AUDIO_RATE) < duration - .08:
+        raise RuntimeError("Muxed audio ended early")
     temporary.replace(output)
     write(directory / "build.json", {
-        "version": "0.1.2", "speech_backend": backend, "source": {key: val for key, val in source.items() if key != "dialogue"},
+        "version": "0.2.0", "speech_backend": backend, "source": {key: val for key, val in source.items() if key != "dialogue"},
         "reviewed_translation_sha256": digest(directory / "reviewed.json"),
         "voice_durations": cue_report, "output_sha256": digest(output),
         "caption_sha256": digest(directory / "sinhala.srt"),
@@ -234,15 +295,27 @@ def deliver(directory, link, mail_config, owner_config):
     message = EmailMessage()
     message["From"] = config["from_addr"]
     message["To"] = resolve_owner_recipient(owner_config)
-    message["Subject"] = "[yt-lab] සාමා අමර කතා — Sinhala Short test"
+    comparison_path = directory / "comparison.json"
+    comparison = read(comparison_path) if comparison_path.exists() else None
+    message["Subject"] = "[yt-lab] සාමා අමර කතා — Sinhala Short test" + (" 2" if comparison else "")
+    comparison_text = ""
+    if comparison:
+        baseline_url = comparison.get("baseline_url")
+        if isinstance(baseline_url, str) and baseline_url != link:
+            previous = urlsplit(baseline_url)
+            if previous.scheme == "https" and previous.netloc == url.netloc:
+                comparison_text = f"Test 1 comparison:\n{baseline_url}\n\n"
     message.set_content(
         f"Watch the Sinhala Short on Tailscale:\n{link}\n\n"
-        f"{listening_status}\n\n"
+        f"{comparison_text}{listening_status}\n\n"
         f"Source: {build['source']['video_id']} / {build['source']['release_id']}\n"
         f"Additional translation: {usage['input_tokens']} input tokens ({usage['cached_input_tokens']} cached), "
         f"{usage['output_tokens']} output tokens.\n"
         f"Sinhala voices used {build.get('speech_backend', 'azure')}. "
         f"Azure: {usage['speech_characters']} characters. "
+        f"Eleven v4: {usage.get('eleven_billable_characters', 0)} billable characters. "
+        f"Gemini speech: {usage.get('gemini_input_tokens', 0)} input tokens, "
+        f"{usage.get('gemini_output_audio_tokens', 0)} audio tokens. "
         f"Local Piper: {usage.get('local_speech_characters', 0)} characters, no speech API charge.\n"
         f"Estimated incremental API cost: USD {usage['total_estimated_usd']}.\n"
     )
@@ -259,10 +332,11 @@ def deliver(directory, link, mail_config, owner_config):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=("preflight", "translate", "audition", "render", "email"))
+    parser.add_argument("stage", choices=("fork", "preflight", "translate", "audition", "render", "email"))
     parser.add_argument("run_id")
+    parser.add_argument("--baseline-run")
     parser.add_argument("--azure-usd-per-million-characters", type=Decimal)
-    parser.add_argument("--speech-backend", choices=("azure", "piper"), default="azure")
+    parser.add_argument("--speech-backend", choices=("azure", "piper", "eleven", "gemini"), default=None)
     parser.add_argument("--audition-turn", action="append", default=[],
                         help="include a specific event ID in addition to the first turn from each voice")
     parser.add_argument("--link")
@@ -277,6 +351,18 @@ def main():
     directory = (ROOT / "runtime" / "sinhala-short-lab" / args.run_id).resolve()
     if not directory.is_relative_to((ROOT / "runtime" / "sinhala-short-lab")):
         parser.error("Run directory must be within the ignored lab runtime")
+    if args.stage == "fork":
+        baseline_id = args.baseline_run or ""
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", baseline_id):
+            parser.error("Name the original test with --baseline-run")
+        baseline = (directory.parent / baseline_id).resolve()
+        if baseline.parent != directory.parent or baseline == directory:
+            parser.error("Use distinct baseline and comparison run IDs within the lab runtime")
+        fork_run(baseline, directory)
+        print(f"Comparison run prepared: {args.run_id}")
+        return
+    radio = (directory / "comparison.json").exists()
+    backend = args.speech_backend or ("eleven" if radio else "azure")
     with (directory / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.stage == "email":
@@ -304,17 +390,21 @@ def main():
                 rate = Decimal(previous_rate)
         if rate is not None and (not rate.is_finite() or rate < 0):
             parser.error("The Speech rate must be a finite, non-negative USD price")
-        if args.stage in ("audition", "render") and args.speech_backend == "azure" and rate is None:
+        if args.stage in ("audition", "render") and backend == "azure" and rate is None:
             parser.error("Supply the lab Speech resource’s effective USD price per million characters")
         cache = directory / "requests"
         try:
             if args.stage == "translate":
-                translate(source["dialogue"], cache, directory / "draft.json")
+                translate(source["dialogue"], cache, directory / "draft.json", radio=radio)
             else:
                 reviewed = directory / "reviewed.json"
-                translations = check_translation(source, reviewed)
+                translations = check_translation(source, reviewed, radio=radio)
                 speech = synthesize
-                if args.speech_backend == "piper":
+                if backend == "eleven":
+                    speech = ExpressiveSpeech(translations)
+                elif backend == "gemini":
+                    speech = GeminiSpeech(translations)
+                elif backend == "piper":
                     speech = LocalSpeech(ROOT / "runtime" / "sinhala-short-lab" / "piper-models")
                 if args.stage == "audition":
                     heard = set()
@@ -329,7 +419,7 @@ def main():
                             print(f"{NAMES[role]} — {event['id']}: {take}")
                             heard.add(role)
                 else:
-                    render(bundle, directory, source, translations, speech=speech, backend=args.speech_backend)
+                    render(bundle, directory, source, translations, speech=speech, backend=backend)
         finally:
             write(report, cost(cache, rate))
 

@@ -5,14 +5,22 @@ import os
 import re
 import urllib.error
 import urllib.request
+from copy import deepcopy
 from decimal import Decimal
+from pathlib import Path
 from xml.sax.saxutils import escape
 
 from source import canonical_digest, digest, read, write
 
 
 MODEL = "gpt-5.4-mini-2026-03-17"
-OPENAI_RATES = tuple(Decimal(price) for price in ("0.75", "0.075", "4.50"))
+RADIO_MODEL = "gpt-6.3-astra"
+OPENAI_RATES = {
+    MODEL: tuple(map(Decimal, ("0.75", "0.075", "4.50"))),
+    RADIO_MODEL: tuple(map(Decimal, ("8.00", "0.40", "40.00"))),
+}
+ELEVEN_RATE_PER_THOUSAND = Decimal("0.08")
+DELIVERY = ("neutral", "curious", "bright", "warm", "reflective", "serious")
 VOICES = {"maya": "si-LK-ThiliniNeural", "alex": "si-LK-SameeraNeural"}
 SHOW = "සාමා අමර කතා"
 NAMES = {"maya": "සාමා", "alex": "අමර", "source": "මුල් හඬ"}
@@ -39,18 +47,34 @@ FORMAT = {
 }
 
 
+RADIO_FORMAT = deepcopy(FORMAT)
+RADIO_FORMAT["name"] = "sinhala_radio_short"
+radio_event = RADIO_FORMAT["schema"]["properties"]["events"]["items"]
+radio_event["required"].extend(("speaker", "delivery", "pause_after"))
+radio_event["properties"].update({
+    "speaker": {"type": "string", "enum": list(NAMES)},
+    "delivery": {"type": "string", "enum": list(DELIVERY)},
+    "pause_after": {"type": "array", "items": {"type": "integer"}},
+})
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, file, code, message, headers, url):
         return None
 
 
-def request(url, data, headers):
+def request_with_headers(url, data, headers):
     req = urllib.request.Request(url, data=data, headers=headers)
     try:
         with urllib.request.build_opener(NoRedirect()).open(req, timeout=75) as response:
-            return response.read(), response.headers.get("x-request-id") or response.headers.get("x-microsoft-requestid")
+            return response.read(), response.headers
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"{req.host} returned HTTP {exc.code}. Review the local usage record before retrying.") from None
+
+
+def request(url, data, headers):
+    body, response = request_with_headers(url, data, headers)
+    return body, response.get("x-request-id") or response.get("x-microsoft-requestid")
 
 
 def cached_call(directory, name, identity, suffix, make, *, local=False):
@@ -77,11 +101,21 @@ def cached_call(directory, name, identity, suffix, make, *, local=False):
     return body, saved
 
 
-def validate_translation(source, translation):
+def validate_translation(source, translation, *, radio=False):
     rows = translation["events"]
     if [row["id"] for row in rows] != [row["id"] for row in source]:
         raise ValueError("Sinhala output changed the approved order or omitted/added events")
-    for row in rows:
+    for original, row in zip(source, rows):
+        if radio:
+            pauses = row.get("pause_after")
+            if (
+                row.get("speaker") != original["speaker"] or row.get("delivery") not in DELIVERY
+                or not isinstance(pauses, list) or len(pauses) > 1
+                or any(type(at) is not int or not 1 <= at < len(row["phrases"]) for at in pauses)
+            ):
+                raise ValueError(f"Changed speaker or invalid delivery direction at {row['id']}")
+            if any("[" in phrase or "]" in phrase for phrase in row["phrases"] if isinstance(phrase, str)):
+                raise ValueError("Radio voice directions belong outside the spoken phrases")
         if not 1 <= len(row["phrases"]) <= 10:
             raise ValueError(f"Invalid caption phrase count at {row['id']}")
         for phrase in row["phrases"]:
@@ -93,11 +127,21 @@ def validate_translation(source, translation):
     return rows
 
 
-def translate(source, cache, filename):
+def translation_payload(source, *, radio=False):
+    brief = Path(__file__).with_name("radio-direction.md").read_text(encoding="utf-8") if radio else BRIEF
     payload = {
-        "model": MODEL, "store": False, "instructions": BRIEF, "max_output_tokens": 6500,
-        "text": {"format": FORMAT}, "input": json.dumps(source, ensure_ascii=False),
+        "model": RADIO_MODEL if radio else MODEL, "store": False,
+        "instructions": brief, "max_output_tokens": 6500,
+        "text": {"format": RADIO_FORMAT if radio else FORMAT},
+        "input": json.dumps({"complete_conversation": source} if radio else source, ensure_ascii=False),
     }
+    if radio:
+        payload["reasoning"] = {"effort": "medium"}
+    return payload
+
+
+def translate(source, cache, filename, *, radio=False):
+    payload = translation_payload(source, radio=radio)
 
     def make():
         data, request_id = request("https://api.openai.com/v1/responses", json.dumps(payload).encode(), {
@@ -107,16 +151,17 @@ def translate(source, cache, filename):
         return data, {"provider": "openai", "request_id": request_id, "response_id": response.get("id"),
                       "model": response.get("model"), "usage": response.get("usage")}
 
-    if not (cache / "translate.json").exists() and not os.environ.get("OPENAI_API_KEY"):
+    name = "translate-radio" if radio else "translate"
+    if not (cache / (name + ".json")).exists() and not os.environ.get("OPENAI_API_KEY"):
         raise RuntimeError("A lab OpenAI API credential is required")
-    body, _ = cached_call(cache, "translate", canonical_digest(payload), ".response", make)
+    body, _ = cached_call(cache, name, canonical_digest(payload), ".response", make)
     response = read(body)
-    if response["status"] != "completed" or response.get("model") != MODEL:
+    if response["status"] != "completed" or response.get("model") != payload["model"]:
         raise RuntimeError(f"Translation response is incomplete or uses an unexpected model: {response.get('status')}")
     fragments = [part["text"] for item in response["output"] for part in item.get("content", [])
                  if part["type"] == "output_text"]
     translation = json.loads("".join(fragments))
-    validate_translation(source, translation)
+    validate_translation(source, translation, radio=radio)
     if filename.exists() and read(filename) != translation:
         raise ValueError("The draft translation already exists with different contents")
     write(filename, translation)
@@ -149,10 +194,14 @@ def synthesize(cache, index, role, text):
 def cost(cache, azure_rate):
     totals = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0,
               "speech_characters": 0, "local_speech_characters": 0,
+              "eleven_billable_characters": 0, "gemini_input_tokens": 0, "gemini_output_audio_tokens": 0,
               "local_speech_takes": 0, "local_synthesis_seconds": 0.0}
     rows = [read(path) for path in sorted(cache.glob("*.json"))]
     unmetered = 0
     requests = 0
+    text_usd = Decimal(0)
+    gemini_usd = Decimal(0)
+    models = set()
     for row in rows:
         if row.get("provider") != "piper":
             requests += 1
@@ -160,30 +209,44 @@ def cost(cache, azure_rate):
             unmetered += int(row.get("provider") != "piper")
         elif row["provider"] == "openai":
             usage = row["usage"]
-            if not usage or row["model"] != MODEL:
+            if not usage or row["model"] not in OPENAI_RATES:
                 unmetered += 1
                 continue
-            totals["input_tokens"] += usage["input_tokens"]
-            totals["output_tokens"] += usage["output_tokens"]
-            totals["cached_input_tokens"] += (usage.get("input_tokens_details") or {}).get("cached_tokens", 0)
+            models.add(row["model"])
+            prompt = usage["input_tokens"]
+            output = usage["output_tokens"]
+            cached = (usage.get("input_tokens_details") or {}).get("cached_tokens", 0)
+            totals["input_tokens"] += prompt
+            totals["output_tokens"] += output
+            totals["cached_input_tokens"] += cached
             totals["reasoning_tokens"] += (usage.get("output_tokens_details") or {}).get("reasoning_tokens", 0)
+            in_rate, cache_rate, out_rate = OPENAI_RATES[row["model"]]
+            text_usd += ((prompt - cached) * in_rate + cached * cache_rate + output * out_rate) / 1_000_000
         elif row["provider"] == "azure":
             totals["speech_characters"] += row["characters"]
+        elif row["provider"] == "eleven":
+            totals["eleven_billable_characters"] += row["billable_characters"]
+        elif row["provider"] == "gemini":
+            inputs = row["input_tokens"]
+            audio = row["output_audio_tokens"]
+            totals["gemini_input_tokens"] += inputs
+            totals["gemini_output_audio_tokens"] += audio
+            in_rate, out_rate = ("0.50", "9.00") if row["utc_date"] <= "2026-12-31" else ("1.00", "18.00")
+            gemini_usd += (inputs * Decimal(in_rate) + audio * Decimal(out_rate)) / 1_000_000
         elif row["provider"] == "piper":
             totals["local_speech_characters"] += row["characters"]
             totals["local_speech_takes"] += 1
             totals["local_synthesis_seconds"] += row["synthesis_seconds"]
         else:
             unmetered += 1
-    in_rate, cache_rate, out_rate = OPENAI_RATES
-    input_tokens, cached, output = (totals[name] for name in ("input_tokens", "cached_input_tokens", "output_tokens"))
-    text_usd = ((input_tokens - cached) * in_rate + cached * cache_rate + output * out_rate) / 1_000_000
     if not totals["speech_characters"]:
         speech_usd = Decimal(0)
     else:
         speech_usd = None if azure_rate is None else totals["speech_characters"] * azure_rate / 1_000_000
-    total_usd = None if speech_usd is None else str(text_usd + speech_usd)
-    return {**totals, "total_tokens": input_tokens + output, "openai_model": MODEL,
+    eleven_usd = totals["eleven_billable_characters"] * ELEVEN_RATE_PER_THOUSAND / 1000
+    total_usd = None if speech_usd is None else str(text_usd + speech_usd + eleven_usd + gemini_usd)
+    return {**totals, "total_tokens": totals["input_tokens"] + totals["output_tokens"],
+            "openai_models": sorted(models), "eleven_estimated_usd": str(eleven_usd), "gemini_estimated_usd": str(gemini_usd),
             "request_count": requests, "unmetered_requests": unmetered,
             "azure_usd_per_million_characters": None if azure_rate is None else str(azure_rate),
             "openai_estimated_usd": str(text_usd),
