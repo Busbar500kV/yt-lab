@@ -91,18 +91,33 @@ def load_bundle(root: Path):
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Pin the full production readback commit")
     record = read(root / "project.json")
-    approval = record["approval"]
-    if approval["decision"] != "approve" or (record["production_contract"]["format"]["production_format"] != "short-reel"):
-        raise ValueError("This lab requires an owner-approved Short")
-    releases = [item for item in record["releases"] if
-                (item["release_id"], item["sha256"]) == (approval["release_id"], approval["release_sha256"])]
+    if record["production_contract"]["format"]["production_format"] != "short-reel":
+        raise ValueError("This lab requires a Short")
+    selected_id = snapshot.get("source_release_id")
+    selected_sha = snapshot.get("source_release_sha256")
+    if selected_id is not None or selected_sha is not None:
+        if not (
+            isinstance(selected_id, str) and selected_id
+            and isinstance(selected_sha, str) and re.fullmatch(r"[0-9a-f]{64}", selected_sha)
+        ):
+            raise ValueError("Pin both the lab-selected release ID and its full SHA-256")
+    else:
+        # Existing approved snapshots can still use their recorded selection.
+        recorded = record.get("approval") or {}
+        if recorded.get("decision") != "approve":
+            raise ValueError("Pin the Short selected for the lab in snapshot.json")
+        selected_id, selected_sha = recorded["release_id"], recorded["release_sha256"]
+    releases = [
+        item for item in record["releases"]
+        if (item["release_id"], item["sha256"]) == (selected_id, selected_sha)
+    ]
     if len(releases) != 1:
-        raise ValueError("Approval does not identify exactly one English release")
+        raise ValueError("The lab selection does not identify exactly one frozen English release")
     release = releases[0]
     manifest = read(root / "manifest.json")
     claimed = manifest.pop("manifest_sha256")
     if claimed != canonical_digest(manifest) or claimed != release["production_manifest"]["sha256"]:
-        raise ValueError("The copied manifest does not match the approved release")
+        raise ValueError("The copied manifest does not match the selected release")
     bindings = {
         "timeline.json": manifest["production_timeline"]["sha256"],
         "script.json": manifest["conversation_production"]["script"]["sha256"],

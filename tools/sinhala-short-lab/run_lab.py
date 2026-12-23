@@ -180,7 +180,7 @@ def render(bundle, directory, source, translations):
     ffmpeg(directory, "-xerror", "-i", str(temporary), "-f", "null", "-")
     temporary.replace(output)
     write(directory / "build.json", {
-        "version": "0.1.0", "source": {key: val for key, val in source.items() if key != "dialogue"},
+        "version": "0.1.1", "source": {key: val for key, val in source.items() if key != "dialogue"},
         "reviewed_translation_sha256": digest(directory / "reviewed.json"),
         "voice_durations": cue_report, "output_sha256": digest(output),
         "caption_sha256": digest(directory / "sinhala.srt"),
@@ -278,23 +278,29 @@ def main():
             raise ValueError("The approved source snapshot changed during the lab run")
         write(preflight, source)
         if args.stage == "preflight":
-            print(f"Approved Short verified: {source['video_id']} / {source['release_id']}")
+            print(f"Selected Short verified: {source['video_id']} / {source['release_id']}")
             return
         rate = args.azure_usd_per_million_characters
-        if rate is None or not rate.is_finite() or rate < 0:
+        report = directory / "cost.json"
+        if rate is None and report.exists():
+            previous_rate = read(report).get("azure_usd_per_million_characters")
+            if previous_rate is not None:
+                rate = Decimal(previous_rate)
+        if rate is not None and (not rate.is_finite() or rate < 0):
+            parser.error("The Speech rate must be a finite, non-negative USD price")
+        if args.stage == "render" and rate is None:
             parser.error("Supply the lab Speech resource’s effective USD price per million characters")
         cache = directory / "requests"
         try:
             if args.stage == "translate":
-                if not re.fullmatch(r"[a-z0-9]{2,32}", os.environ.get("AZURE_SPEECH_REGION", "")) or not os.environ.get("AZURE_SPEECH_KEY"):
-                    raise RuntimeError("Confirm busbar’s Azure Speech resource before incurring translation cost")
                 translate(source["dialogue"], cache, directory / "draft.json")
             else:
                 reviewed = directory / "reviewed.json"
                 translations = check_translation(source, reviewed)
                 render(bundle, directory, source, translations)
         finally:
-            write(directory / "cost.json", cost(cache, rate))
+            write(report, cost(cache, rate))
+
 
 
 if __name__ == "__main__":

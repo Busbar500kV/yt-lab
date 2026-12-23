@@ -64,7 +64,7 @@
       "tool_id": "sinhala-short-lab",
       "tool_directory": "tools/sinhala-short-lab",
       "skill_directory": "skills/sinhala-short-lab",
-      "lab_version": "0.1.0",
+      "lab_version": "0.1.1",
       "status": "experimental",
       "lab_handoff_path": "docs/handoffs/sinhala-short-lab.md",
       "dependencies": [

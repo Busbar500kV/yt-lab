@@ -27,6 +27,9 @@ class SinhalaLabTests(unittest.TestCase):
         })
         cached_call(self.root, "translate", "fixed", ".response", provider)
         cached_call(self.root, "translate", "fixed", ".response", lambda: self.fail("Repeated translation"))
+        text_only = cost(self.root, None)
+        self.assertEqual(text_only["total_estimated_usd"], "0.003465")
+        self.assertIsNone(text_only["azure_usd_per_million_characters"])
         cached_call(self.root, "speech", "fixed", ".wav", lambda: (b"pcm", {
             "provider": "azure", "characters": 4000,
         }))
@@ -85,6 +88,22 @@ class SinhalaLabTests(unittest.TestCase):
             stream.setparams((1, 2, 24000, 0, "NONE", ""))
             stream.writeframes((b"\x01\x00\xff\xff" * 1200) * 6)
         src = load_bundle(bundle)
+        # A private lab selection keeps the real review-ready record byte-for-byte.
+        record = read(bundle / "project.json")
+        record.update(state="review_ready", approval=None)
+        write(bundle / "project.json", record)
+        with self.assertRaisesRegex(ValueError, "Pin the Short selected"):
+            load_bundle(bundle)
+        snapshot = read(bundle / "snapshot.json")
+        snapshot.update(source_release_id=release["release_id"], source_release_sha256="c" * 64)
+        write(bundle / "snapshot.json", snapshot)
+        with self.assertRaisesRegex(ValueError, "one frozen English release"):
+            load_bundle(bundle)
+        snapshot["source_release_sha256"] = release["sha256"]
+        write(bundle / "snapshot.json", snapshot)
+        before = digest(bundle / "project.json")
+        self.assertEqual(load_bundle(bundle), src)
+        self.assertEqual(digest(bundle / "project.json"), before)
         review = {"events": [{"id": "turn1", "phrases": ["කතාව මෙතැනින් පටන් ගන්නවා."]},
                              {"id": "turn2", "phrases": ["මෙතැනින්ම ඇයි?"]}]}
         write(self.root / "reviewed.json", review)

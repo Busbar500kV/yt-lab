@@ -165,8 +165,14 @@ def cost(cache, azure_rate):
     in_rate, cache_rate, out_rate = OPENAI_RATES
     input_tokens, cached, output = (totals[name] for name in ("input_tokens", "cached_input_tokens", "output_tokens"))
     text_usd = ((input_tokens - cached) * in_rate + cached * cache_rate + output * out_rate) / 1_000_000
-    speech_usd = totals["speech_characters"] * azure_rate / 1_000_000
-    return {**totals, "total_tokens": input_tokens + output, "openai_model": MODEL, "request_count": len(rows), "unmetered_requests": unmetered,
-            "azure_usd_per_million_characters": str(azure_rate),
-            "openai_estimated_usd": str(text_usd), "azure_estimated_usd": str(speech_usd),
-            "total_estimated_usd": str(text_usd + speech_usd)}
+    if not totals["speech_characters"]:
+        speech_usd = Decimal(0)
+    else:
+        speech_usd = None if azure_rate is None else totals["speech_characters"] * azure_rate / 1_000_000
+    total_usd = None if speech_usd is None else str(text_usd + speech_usd)
+    return {**totals, "total_tokens": input_tokens + output, "openai_model": MODEL,
+            "request_count": len(rows), "unmetered_requests": unmetered,
+            "azure_usd_per_million_characters": None if azure_rate is None else str(azure_rate),
+            "openai_estimated_usd": str(text_usd),
+            "azure_estimated_usd": None if speech_usd is None else str(speech_usd),
+            "total_estimated_usd": total_usd}
