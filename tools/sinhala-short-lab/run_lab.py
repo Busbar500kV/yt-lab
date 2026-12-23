@@ -1,4 +1,4 @@
-"""Prepare, dub, and privately deliver one frozen Short on busbar."""
+"""Prepare, dub, and privately deliver a frozen episode on busbar."""
 
 import argparse
 import fcntl
@@ -18,13 +18,17 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from providers import NAMES, SHOW, cost, synthesize, translate, validate_translation
-from expressive import ExpressiveSpeech, GeminiSpeech
+from expressive import ExpressiveSpeech, GeminiDeveloperSpeech, GeminiSpeech
 from piper_local import LocalSpeech
 from source import digest, load_bundle, probe, read, write
 
 
 ROOT = Path(__file__).resolve().parents[2]
 MAX_TEMPO = 1.12
+
+
+def preview_name(documentary):
+    return "sinhala-documentary.mp4" if documentary else "sinhala-short.mp4"
 
 
 def ffmpeg(cwd, *args):
@@ -43,20 +47,20 @@ def display_width(text):
     return sum(not unicodedata.category(char).startswith("M") and char not in "\u200c\u200d" for char in text)
 
 
-def caption_lines(phrase):
+def caption_lines(phrase, width=26):
     lines = [""]
     for word in phrase.split():
         joined = (lines[-1] + " " + word).strip()
-        if lines[-1] and display_width(joined) > 26:
+        if lines[-1] and display_width(joined) > width:
             lines.append(word)
         else:
             lines[-1] = joined
-    if len(lines) > 2 or any(display_width(line) > 26 for line in lines):
+    if len(lines) > 2 or any(display_width(line) > width for line in lines):
         raise ValueError(f"Caption phrase needs a shorter split: {phrase}")
     return lines
 
 
-def subtitle_rows(phrases, start, end):
+def subtitle_rows(phrases, start, end, width=26):
     weights = [max(1, display_width(text)) for text in phrases]
     total = sum(weights)
     elapsed = 0
@@ -67,7 +71,7 @@ def subtitle_rows(phrases, start, end):
         until = start + round((end - start) * elapsed / total)
         if until <= at:
             raise ValueError("A caption phrase has no display time")
-        rows.append((at, until, "\n".join(caption_lines(text))))
+        rows.append((at, until, "\n".join(caption_lines(text, width))))
     return rows
 
 
@@ -81,32 +85,37 @@ def check_font():
 
 
 def check_translation(source, reviewed, *, radio=False):
-    translations = validate_translation(source["dialogue"], read(reviewed), radio=radio)
+    documentary = source.get("production_format") == "documentary"
+    translations = validate_translation(source["dialogue"], read(reviewed), radio=radio, documentary=documentary)
     for row in translations:
         for phrase in row["phrases"]:
-            caption_lines(phrase)
+            caption_lines(phrase, 50 if documentary else 26)
     return translations
 
 
 def ass_time(ms):
-    return stamp(round(ms / 10) * 10, ".")[1:-1]
+    hours, rest = stamp(round(ms / 10) * 10, ".").split(":", 1)
+    return f"{int(hours)}:{rest[:-1]}"
 
 
-def captions(directory, rows, duration):
+def captions(directory, rows, duration, *, documentary=False):
     srt = "".join(f"{index}\n{stamp(start, ',')} --> {stamp(end, ',')}\n{text}\n\n"
                   for index, (start, end, text) in enumerate(rows, 1))
     (directory / "sinhala.srt").write_text(srt, encoding="utf-8")
-    header = """[Script Info]
+    resolution = (1920, 1080) if documentary else (1080, 1920)
+    caption_margins = "150,150,68" if documentary else "84,140,285"
+    brand_top = 52 if documentary else 110
+    header = f"""[Script Info]
 ScriptType: v4.00+
-PlayResX: 1080
-PlayResY: 1920
+PlayResX: {resolution[0]}
+PlayResY: {resolution[1]}
 ScaledBorderAndShadow: yes
 WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Caption,Noto Sans Sinhala,48,&H00FFFFFF,&H00FFFFFF,&H00222222,&H70000000,0,0,0,0,100,100,0,0,1,4,1,2,84,140,285,1
-Style: Brand,Noto Sans Sinhala,39,&H00FFFFFF,&H00FFFFFF,&H00222222,&H70000000,0,0,0,0,100,100,0,0,1,3,1,7,64,70,110,1
+Style: Caption,Noto Sans Sinhala,48,&H00FFFFFF,&H00FFFFFF,&H00222222,&H70000000,0,0,0,0,100,100,0,0,1,4,1,2,{caption_margins},1
+Style: Brand,Noto Sans Sinhala,39,&H00FFFFFF,&H00FFFFFF,&H00222222,&H70000000,0,0,0,0,100,100,0,0,1,3,1,7,64,70,{brand_top},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -126,6 +135,23 @@ def pcm(path):
         "ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path),
         "-map", "0:a:0", "-ac", "1", "-ar", str(AUDIO_RATE), "-f", "s16le", "-",
     ])
+
+
+def verify_audio_timestamps(path):
+    packets = subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts,duration",
+        "-of", "csv=p=0", str(path),
+    ], text=True)
+    end = None
+    for row in packets.splitlines():
+        if not row.strip():
+            continue
+        pts, duration = map(int, row.split(",")[:2])
+        if duration <= 0 or (end is not None and pts != end):
+            raise RuntimeError("Muxed audio timestamps are discontinuous")
+        end = pts + duration
+    if end is None:
+        raise RuntimeError("Muxed preview has no audio packets")
 
 
 def tempo_pcm(data, speed):
@@ -174,7 +200,8 @@ def fork_run(baseline, directory):
 def render(bundle, directory, source, translations, *, speech=None, backend="azure"):
     speech = speech or synthesize
     check_font()
-    output = directory / "sinhala-short.mp4"
+    documentary = source.get("production_format") == "documentary"
+    output = directory / preview_name(documentary)
     if output.exists():
         raise ValueError("This run already has a rendered preview")
     duration = source["duration"]
@@ -204,7 +231,7 @@ def render(bundle, directory, source, translations, *, speech=None, backend="azu
             offset = start * AUDIO_RATE * 2 // 1000
             narration[offset:offset + len(voiced)] = voiced
             end = min(end, start + round(1000 * len(voiced) / (2 * AUDIO_RATE)))
-        subtitle_cues.extend(subtitle_rows(phrases, start, end))
+        subtitle_cues.extend(subtitle_rows(phrases, start, end, 50 if documentary else 26))
         cue_report.append({"id": event["id"], "speaker": role, "start_ms": start, "end_ms": end,
                            "tempo": round(speed, 4)})
         transcript.append(f"{NAMES[role]}\n{text}")
@@ -221,8 +248,11 @@ def render(bundle, directory, source, translations, *, speech=None, backend="azu
         )
     else:
         mix = "[1:a]aformat=sample_rates=48000:channel_layouts=stereo"
-    mix += ",loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[a]"
-    captions(directory, subtitle_cues, duration)
+    mix += ",loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000"
+    if documentary:
+        mix += ",asetpts=N/SR/TB"
+    mix += "[a]"
+    captions(directory, subtitle_cues, duration, documentary=documentary)
     (directory / "sinhala-transcript.txt").write_text(SHOW + "\n\n" + "\n\n".join(transcript) + "\n", encoding="utf-8")
     temporary = directory / "preview-building.mp4"
     ffmpeg(directory, "-filter_threads", "2", "-filter_complex_threads", "2", *args,
@@ -237,10 +267,12 @@ def render(bundle, directory, source, translations, *, speech=None, backend="azu
     if (streams[0]["width"], streams[0]["height"]) != (source["width"], source["height"]) or abs(
         float(meta["format"]["duration"]) - duration
     ) > 1 / source["fps"] + .04:
-        raise RuntimeError("Preview geometry or duration moved away from the approved Short")
+        raise RuntimeError("Preview geometry or duration moved away from the approved episode")
     ffmpeg(directory, "-xerror", "-i", str(temporary), "-f", "null", "-")
     if len(pcm(temporary)) / (2 * AUDIO_RATE) < duration - .08:
         raise RuntimeError("Muxed audio ended early")
+    if documentary:
+        verify_audio_timestamps(temporary)
     temporary.replace(output)
     write(directory / "build.json", {
         "version": "0.2.0", "speech_backend": backend, "source": {key: val for key, val in source.items() if key != "dialogue"},
@@ -256,7 +288,7 @@ def deliver(directory, link, mail_config, owner_config):
     if (
         url.scheme != "https" or not url.hostname or not url.hostname.startswith("busbar.")
         or not url.hostname.endswith(".ts.net") or url.username or url.password or url.query or url.fragment
-        or not re.fullmatch(r"/[A-Za-z0-9/_-]+/sinhala-short\.mp4", url.path)
+        or not re.fullmatch(r"/[A-Za-z0-9/_-]+/sinhala-(short|documentary)\.mp4", url.path)
     ):
         raise ValueError("Use an owner-accessible HTTPS Tailscale Serve URL for busbar’s Sinhala MP4")
     if (directory / "mail.json").exists():
@@ -265,6 +297,10 @@ def deliver(directory, link, mail_config, owner_config):
             return previous
         raise RuntimeError("Earlier SMTP result is uncertain. Reconcile it before sending again.")
     build = read(directory / "build.json")
+    documentary = build["source"].get("production_format") == "documentary"
+    filename = preview_name(documentary)
+    if url.path.rsplit("/", 1)[-1] != filename:
+        raise ValueError("The playback URL does not match the preview format")
     qa = read(directory / "review.json")
     if (qa.get("status"), qa.get("output_sha256"), qa.get("private_url")) != ("pass", build["output_sha256"], link):
         raise ValueError("Bind the offline Sinhala review and tested private URL to the exact preview")
@@ -278,7 +314,7 @@ def deliver(directory, link, mail_config, owner_config):
         listening_status = "Voice naturalness is for your listening review."
         if voice_notes:
             listening_status += f" {voice_notes}"
-    if digest(directory / "sinhala-short.mp4") != build["output_sha256"]:
+    if digest(directory / filename) != build["output_sha256"]:
         raise ValueError("The preview changed after review")
     from feature_highlighter.mail import SMTPTransport, resolve_owner_recipient
 
@@ -297,7 +333,10 @@ def deliver(directory, link, mail_config, owner_config):
     message["To"] = resolve_owner_recipient(owner_config)
     comparison_path = directory / "comparison.json"
     comparison = read(comparison_path) if comparison_path.exists() else None
-    message["Subject"] = "[yt-lab] සාමා අමර කතා — Sinhala Short test" + (" 2" if comparison else "")
+    if documentary:
+        message["Subject"] = f"[yt-lab] {SHOW} — Documentary Test 4 (Gemini)"
+    else:
+        message["Subject"] = f"[yt-lab] {SHOW} — Sinhala Short test" + (" 2" if comparison else "")
     comparison_text = ""
     if comparison:
         baseline_url = comparison.get("baseline_url")
@@ -305,8 +344,12 @@ def deliver(directory, link, mail_config, owner_config):
             previous = urlsplit(baseline_url)
             if previous.scheme == "https" and previous.netloc == url.netloc:
                 comparison_text = f"Test 1 comparison:\n{baseline_url}\n\n"
+    listening_cues = qa.get("listening_timestamps", "")
+    if documentary and isinstance(listening_cues, str) and listening_cues.strip():
+        listening_status += "\nListening timestamps: " + listening_cues.strip()
+    episode = "documentary" if documentary else "Short"
     message.set_content(
-        f"Watch the Sinhala Short on Tailscale:\n{link}\n\n"
+        f"Watch the Sinhala {episode} on Tailscale:\n{link}\n\n"
         f"{comparison_text}{listening_status}\n\n"
         f"Source: {build['source']['video_id']} / {build['source']['release_id']}\n"
         f"Additional translation: {usage['input_tokens']} input tokens ({usage['cached_input_tokens']} cached), "
@@ -336,7 +379,7 @@ def main():
     parser.add_argument("run_id")
     parser.add_argument("--baseline-run")
     parser.add_argument("--azure-usd-per-million-characters", type=Decimal)
-    parser.add_argument("--speech-backend", choices=("azure", "piper", "eleven", "gemini"), default=None)
+    parser.add_argument("--speech-backend", choices=("azure", "piper", "eleven", "gemini", "gemini-developer"))
     parser.add_argument("--audition-turn", action="append", default=[],
                         help="include a specific event ID in addition to the first turn from each voice")
     parser.add_argument("--link")
@@ -362,7 +405,6 @@ def main():
         print(f"Comparison run prepared: {args.run_id}")
         return
     radio = (directory / "comparison.json").exists()
-    backend = args.speech_backend or ("eleven" if radio else "azure")
     with (directory / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.stage == "email":
@@ -373,6 +415,8 @@ def main():
         check_font()
         bundle = directory / "source"
         source = load_bundle(bundle)
+        documentary = source.get("production_format") == "documentary"
+        backend = args.speech_backend or ("gemini-developer" if documentary else "eleven" if radio else "azure")
         if shutil.disk_usage(directory).free < 2 * 1024**3:
             raise RuntimeError("Busbar needs the lab’s 2 GiB free-space reserve")
         preflight = directory / "source-readback.json"
@@ -380,7 +424,7 @@ def main():
             raise ValueError("The approved source snapshot changed during the lab run")
         write(preflight, source)
         if args.stage == "preflight":
-            print(f"Selected Short verified: {source['video_id']} / {source['release_id']}")
+            print(f"Selected episode verified: {source['video_id']} / {source['release_id']}")
             return
         rate = args.azure_usd_per_million_characters
         report = directory / "cost.json"
@@ -395,7 +439,8 @@ def main():
         cache = directory / "requests"
         try:
             if args.stage == "translate":
-                translate(source["dialogue"], cache, directory / "draft.json", radio=radio)
+                storyboard = (bundle / source["storyboard_file"]).read_text(encoding="utf-8") if documentary else None
+                translate(source["dialogue"], cache, directory / "draft.json", radio=radio, storyboard=storyboard)
             else:
                 reviewed = directory / "reviewed.json"
                 translations = check_translation(source, reviewed, radio=radio)
@@ -404,6 +449,8 @@ def main():
                     speech = ExpressiveSpeech(translations)
                 elif backend == "gemini":
                     speech = GeminiSpeech(translations)
+                elif backend == "gemini-developer":
+                    speech = GeminiDeveloperSpeech(translations)
                 elif backend == "piper":
                     speech = LocalSpeech(ROOT / "runtime" / "sinhala-short-lab" / "piper-models")
                 if args.stage == "audition":

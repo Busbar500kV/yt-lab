@@ -1,4 +1,4 @@
-# Sinhala Short lab 0.2.0
+# Sinhala episode lab
 
 One private test for **සාමා අමර කතා**. Dub the selected Maya & Alex Short in spoken Sri Lankan Sinhala. Preserve the approved story and portrait picture timeline. Maya becomes **සාමා** and Alex becomes **අමර**. Build and mail from **busbar** using the existing Busbar Codex session. Read the English source from **busbar2** using the existing authorized read-only access.
 
@@ -155,6 +155,48 @@ links when both are on the same owner-only host. Share two or three
 timestamps for the comparison. Meter Test 2 independently and include a
 short comparison with Test 1's cost when known. Never replace or remove the
 first preview's files, receipt, or route.
+
+## Test 4 — Sinhala documentary
+
+Use a fresh run with the selected English documentary's hash-bound source
+bundle. Pin its exact release, manifest, script, picture, and validated
+timeline using the same snapshot procedure. A documentary also needs the
+actual UTF-8 storyboard and its digest. If the production shot plan is embedded
+in a larger record, use its verified storyboard section and keep its provenance
+with the source copy. Stage a clean 16:9 picture and a timeline-aligned non-host
+soundtrack. The original host audio is a timing reference for the new speech.
+
+The documentary is detected from the project record. The `translate` stage
+sends the complete English dialogue and storyboard in one Responses request
+with the [documentary system direction](documentary-direction.md). Review the
+draft as a continuous Sinhala conversation before saving `reviewed.json`.
+Check natural name use in both directions, the facts and references to the
+picture, and the final spoken and captioned CTA. Fix individual timing
+overruns locally while preserving meaning and the turn's visual cues.
+
+Use the auditioned Gemini voice IDs in `GEMINI_SAAMA_VOICE` and
+`GEMINI_AMARA_VOICE`. The documentary defaults to the Gemini Developer API
+backend, `gemini-developer`. It accepts `GEMINI_API_KEY` or the path to an
+authorized local key file in `GEMINI_TTS_KEY_FILE`. It uses Gemini 3.8 Flash
+TTS, a separate WAV per turn, and a metered cache shared by audition and render.
+
+```sh
+PYTHONPATH=src python3 tools/sinhala-short-lab/run_lab.py preflight <run-id>
+PYTHONPATH=src python3 tools/sinhala-short-lab/run_lab.py translate <run-id>
+# Complete the local dialogue review and save reviewed.json before auditioning.
+PYTHONPATH=src python3 tools/sinhala-short-lab/run_lab.py audition <run-id> --audition-turn <closing-host-turn-id>
+PYTHONPATH=src python3 tools/sinhala-short-lab/run_lab.py render <run-id>
+```
+
+The output is `sinhala-documentary.mp4`. Verify the landscape captions on a
+phone, the spoken and captioned CTA, intact archive speech where present, and
+full-duration playback and seeking, including late dialogue. Use a dedicated
+owner-only route ending in `/sinhala-documentary.mp4`. Add optional review
+cues as `listening_timestamps` in the hash-bound `review.json`, then use the
+existing `email` command. It sends one Test 4 documentary review email with
+that link, the Sinhala SRT and transcript, and incremental estimated API usage.
+
+[Gemini Developer API speech generation](https://aistudio.google.com/docs/speech-generation)
 
 ### Research references
 

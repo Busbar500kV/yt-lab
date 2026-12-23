@@ -64,17 +64,17 @@
       "tool_id": "sinhala-short-lab",
       "tool_directory": "tools/sinhala-short-lab",
       "skill_directory": "skills/sinhala-short-lab",
-      "lab_version": "0.2.0",
+      "lab_version": "0.3.0",
       "status": "experimental",
       "lab_handoff_path": "docs/handoffs/sinhala-short-lab.md",
       "dependencies": [
         "Python 3.11+",
         "FFmpeg/ffprobe with libx264 and libass",
         "fontconfig and Noto Sans Sinhala",
-        "OpenAI Responses API with authorized Eleven v4 or Gemini speech access for the radio test",
+        "OpenAI Responses API and authorized speech provider access",
         "owner-only Tailscale Serve and lab SMTP"
       ],
-      "integration_scope": "One private Short dub on busbar. Busbar2 is a read-only source."
+      "integration_scope": "Private Sinhala Short and documentary review on the lab host."
     }
   ]
 }

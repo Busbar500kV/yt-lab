@@ -1,4 +1,4 @@
-"""Eleven v4 per-host synthesis for the Sinhala radio comparison."""
+"""Expressive per-host synthesis for the Sinhala lab."""
 
 import base64
 import json
@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 from datetime import datetime, timezone
+from pathlib import Path
 
 from providers import cached_call, request_with_headers
 from source import canonical_digest
@@ -143,6 +144,74 @@ class GeminiSpeech:
             return base64.b64decode(audio["data"], validate=True), {
                 "provider": "gemini", "model": self.model, "voice": voice,
                 "request_id": response.get("responseId") or headers.get("x-request-id"),
+                "input_tokens": input_count, "output_audio_tokens": output_count,
+                "utc_date": datetime.now(timezone.utc).date().isoformat(),
+            }
+
+        return cached_call(cache, name, identity, ".wav", make)[0]
+
+
+class GeminiDeveloperSpeech:
+    """Gemini Developer API speech using the lab's existing API credential."""
+
+    model = GeminiSpeech.model
+
+    def __init__(self, turns):
+        self.turns = turns
+        self.voices = {role: os.environ.get(f"GEMINI_{name}_VOICE", "").strip()
+                       for role, name in (("maya", "SAAMA"), ("alex", "AMARA"))}
+        if not all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{1,79}", v) for v in self.voices.values()):
+            raise RuntimeError("Set the two auditioned Gemini voice IDs for Saamaa and Amara")
+        if self.voices["maya"] == self.voices["alex"]:
+            raise ValueError("Saamaa and Amara need distinct voices")
+        self.key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not self.key and (key_file := os.environ.get("GEMINI_TTS_KEY_FILE")):
+            self.key = Path(key_file).expanduser().read_text(encoding="utf-8").strip()
+        if not self.key:
+            raise RuntimeError("An authorized Gemini Developer API credential is required")
+
+    def __call__(self, cache, index, role, text):
+        row = self.turns[index - 1]
+        if (row["speaker"], " ".join(row["phrases"])) != (role, text):
+            raise ValueError("The voice input does not match its localized host turn")
+        voice = self.voices[role]
+        direction = ("crisp, curious Sri Lankan radio host; natural lift on questions" if role == "maya"
+                     else "relaxed, warm Sri Lankan storyteller; clear names and dates")
+        transcript = " ".join(phrase + (" <short pause>" if number in row["pause_after"] else "")
+                              for number, phrase in enumerate(row["phrases"], 1))
+        payload = {
+            "model": self.model,
+            "store": False,
+            "input": [{"type": "user_input", "content": [{
+                "type": "text", "text": transcript,
+                "annotations": [{"type": "speech_metadata", "style": f"{direction}; {row['delivery']}"}],
+            }]}],
+            "response_format": {"type": "audio"},
+            "generation_config": {"speech_config": [{"voice": voice}]},
+        }
+        identity = canonical_digest(payload)
+        name = f"gemini-developer-{index:03}-{identity[:20]}"
+
+        def make():
+            body, headers = request_with_headers(
+                "https://generativelanguage.googleapis.com/v1beta/interactions",
+                json.dumps(payload, ensure_ascii=False).encode(),
+                {"x-goog-api-key": self.key, "Content-Type": "application/json"},
+            )
+            response = json.loads(body)
+            parts = [part for step in response.get("steps", []) if step.get("type") == "model_output"
+                     for part in step.get("content", []) if part.get("type") == "audio" and part.get("data")]
+            usage = response.get("usage") or {}
+            input_count, output_count = (usage.get(k) for k in ("total_input_tokens", "total_output_tokens"))
+            if (response.get("status") != "completed" or len(parts) != 1
+                    or any(type(n) is not int or n < 1 for n in (input_count, output_count))):
+                raise RuntimeError("Gemini Developer API did not return one complete audio take with token usage")
+            audio = base64.b64decode(parts[0]["data"], validate=True)
+            if len(audio) <= 44 or audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
+                raise RuntimeError("Gemini Developer API did not return a nonempty WAV take")
+            return audio, {
+                "provider": "gemini", "api": "developer", "model": self.model, "voice": voice,
+                "request_id": response.get("id") or headers.get("x-request-id"),
                 "input_tokens": input_count, "output_audio_tokens": output_count,
                 "utc_date": datetime.now(timezone.utc).date().isoformat(),
             }

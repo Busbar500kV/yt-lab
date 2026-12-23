@@ -101,12 +101,12 @@ def cached_call(directory, name, identity, suffix, make, *, local=False):
     return body, saved
 
 
-def validate_translation(source, translation, *, radio=False):
+def validate_translation(source, translation, *, radio=False, documentary=False):
     rows = translation["events"]
     if [row["id"] for row in rows] != [row["id"] for row in source]:
         raise ValueError("Sinhala output changed the approved order or omitted/added events")
     for original, row in zip(source, rows):
-        if radio:
+        if radio or documentary:
             pauses = row.get("pause_after")
             if (
                 row.get("speaker") != original["speaker"] or row.get("delivery") not in DELIVERY
@@ -124,24 +124,48 @@ def validate_translation(source, translation, *, radio=False):
                 or not re.search(r"[\u0d85-\u0dc6]", phrase) or re.search(r"[{}<>\\\r\n]", phrase)
             ):
                 raise ValueError(f"Invalid Sinhala caption phrase at {row['id']}")
+    if documentary:
+        host_rows = [row for row in rows if row["speaker"] in ("maya", "alex")]
+        for role, other in (("maya", "alex"), ("alex", "maya")):
+            other_name = re.escape(NAMES[other])
+            if not any(
+                re.search(rf"(?<![\u0d80-\u0dff]){other_name}(?![\u0d80-\u0dff])",
+                          " ".join(row["phrases"]).replace(SHOW, ""))
+                for row in host_rows if row["speaker"] == role
+            ):
+                raise ValueError(f"{NAMES[role]} must address {NAMES[other]} by name in the spoken dialogue")
+        closing = " ".join(host_rows[-1]["phrases"])
+        if SHOW not in closing or not re.search(r"සබ්ස්ක්‍රයිබ්|ෆොලෝ|එකතු\s+වෙන්න|අනුගමනය", closing):
+            raise ValueError("The final host turn needs the show name and a spoken Sinhala subscribe or follow CTA")
     return rows
 
 
-def translation_payload(source, *, radio=False):
-    brief = Path(__file__).with_name("radio-direction.md").read_text(encoding="utf-8") if radio else BRIEF
+def translation_payload(source, *, radio=False, storyboard=None):
+    if storyboard is not None:
+        if not isinstance(storyboard, str) or not storyboard.strip():
+            raise ValueError("Provide readable documentary storyboard text")
+        brief = Path(__file__).with_name("documentary-direction.md").read_text(encoding="utf-8")
+        inputs = {"complete_conversation": source, "english_storyboard": storyboard}
+        schema = {**RADIO_FORMAT, "name": "sinhala_documentary"}
+    elif radio:
+        brief = Path(__file__).with_name("radio-direction.md").read_text(encoding="utf-8")
+        inputs, schema = {"complete_conversation": source}, RADIO_FORMAT
+    else:
+        brief, inputs, schema = BRIEF, source, FORMAT
+    expressive = radio or storyboard is not None
     payload = {
-        "model": RADIO_MODEL if radio else MODEL, "store": False,
-        "instructions": brief, "max_output_tokens": 6500,
-        "text": {"format": RADIO_FORMAT if radio else FORMAT},
-        "input": json.dumps({"complete_conversation": source} if radio else source, ensure_ascii=False),
+        "model": RADIO_MODEL if expressive else MODEL, "store": False,
+        "instructions": brief, "max_output_tokens": 16000 if storyboard is not None else 6500,
+        "text": {"format": schema},
+        "input": json.dumps(inputs, ensure_ascii=False),
     }
-    if radio:
+    if expressive:
         payload["reasoning"] = {"effort": "medium"}
     return payload
 
 
-def translate(source, cache, filename, *, radio=False):
-    payload = translation_payload(source, radio=radio)
+def translate(source, cache, filename, *, radio=False, storyboard=None):
+    payload = translation_payload(source, radio=radio, storyboard=storyboard)
 
     def make():
         data, request_id = request("https://api.openai.com/v1/responses", json.dumps(payload).encode(), {
@@ -151,7 +175,7 @@ def translate(source, cache, filename, *, radio=False):
         return data, {"provider": "openai", "request_id": request_id, "response_id": response.get("id"),
                       "model": response.get("model"), "usage": response.get("usage")}
 
-    name = "translate-radio" if radio else "translate"
+    name = "adapt-documentary" if storyboard is not None else "translate-radio" if radio else "translate"
     if not (cache / (name + ".json")).exists() and not os.environ.get("OPENAI_API_KEY"):
         raise RuntimeError("A lab OpenAI API credential is required")
     body, _ = cached_call(cache, name, canonical_digest(payload), ".response", make)
@@ -161,7 +185,7 @@ def translate(source, cache, filename, *, radio=False):
     fragments = [part["text"] for item in response["output"] for part in item.get("content", [])
                  if part["type"] == "output_text"]
     translation = json.loads("".join(fragments))
-    validate_translation(source, translation, radio=radio)
+    validate_translation(source, translation, radio=radio, documentary=storyboard is not None)
     if filename.exists() and read(filename) != translation:
         raise ValueError("The draft translation already exists with different contents")
     write(filename, translation)

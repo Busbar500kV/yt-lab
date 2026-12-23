@@ -1,3 +1,4 @@
+import base64
 import json
 import math
 import shutil
@@ -12,9 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from expressive import build_payload
+from expressive import GeminiDeveloperSpeech, build_payload
 from providers import cached_call, cost, translation_payload, validate_translation
-from run_lab import check_font, deliver, fork_run, pcm, render
+from run_lab import check_font, check_translation, deliver, fork_run, pcm, render
 from source import canonical_digest, digest, load_bundle, read, write
 
 
@@ -146,6 +147,137 @@ class SinhalaLabTests(unittest.TestCase):
         self.assertEqual(Decimal(outcome["total_estimated_usd"]), Decimal("0.1265"))
         self.assertEqual(outcome["eleven_billable_characters"], 1000)
         self.assertEqual(outcome["gemini_output_audio_tokens"], 2000)
+
+    def test_documentary_context_name_address_and_closing_cta(self):
+        source = [{"id": "q", "speaker": "maya", "english": "How would it work?"},
+                  {"id": "a", "speaker": "alex", "english": "It is still a proposal."}]
+        storyboard = "00:03 The map shows the two countries."
+        payload = translation_payload(source, storyboard=storyboard)
+        self.assertEqual(json.loads(payload["input"]), {
+            "complete_conversation": source, "english_storyboard": storyboard})
+        self.assertIn("address the other by their spoken name", payload["instructions"])
+        self.assertIn("culturally relevant", payload["instructions"])
+        self.assertIn("audible Sinhala call to action", payload["instructions"])
+        rows = [
+            {"id": "q", "speaker": "maya", "phrases": ["අමර, මේක වැඩ කරන්නේ කොහොමද?"],
+             "delivery": "curious", "pause_after": []},
+            {"id": "a", "speaker": "alex", "phrases": ["සාමා, මේක තාම යෝජනාවක්.",
+                "සාමා අමර කතා ෆොලෝ කරන්න."], "delivery": "warm", "pause_after": [1]},
+        ]
+        self.assertEqual(validate_translation(source, {"events": rows}, documentary=True), rows)
+        rows[1]["phrases"][1] = "අපි ආයෙත් හමුවෙමු."
+        with self.assertRaisesRegex(ValueError, "CTA"):
+            validate_translation(source, {"events": rows}, documentary=True)
+        rows[0]["phrases"][0] = "මේක වැඩ කරන්නේ කොහොමද?"
+        with self.assertRaisesRegex(ValueError, "address"):
+            validate_translation(source, {"events": rows}, documentary=True)
+
+    def test_gemini_developer_synthesis_caches_audio_and_usage(self):
+        turns = [{"speaker": "maya", "phrases": ["අමර, පොඩ්ඩක් ඉන්න.", "ඊට පස්සේ මොකද වුණේ?"],
+                  "delivery": "curious", "pause_after": [1]}]
+        mock_wave = self.root / "take.wav"
+        with wave.open(str(mock_wave), "wb") as stream:
+            stream.setparams((1, 2, 24000, 0, "NONE", ""))
+            stream.writeframes(b"\x01\x00" * 4800)
+        response = {"status": "completed", "id": "speech-fixture",
+                    "steps": [{"type": "model_output", "content": [
+                        {"type": "audio", "mime_type": "audio/wav",
+                         "data": base64.b64encode(mock_wave.read_bytes()).decode()}]}],
+                    "usage": {"total_input_tokens": 75, "total_output_tokens": 20}}
+        settings = {"GEMINI_API_KEY": "test-key", "GEMINI_SAAMA_VOICE": "Kore", "GEMINI_AMARA_VOICE": "Puck"}
+        cache = self.root / "requests"
+        with patch.dict("os.environ", settings), patch(
+            "expressive.request_with_headers", return_value=(json.dumps(response).encode(), {}),
+        ) as request:
+            speech = GeminiDeveloperSpeech(turns)
+            args = (cache, 1, "maya", " ".join(turns[0]["phrases"]))
+            self.assertEqual(speech(*args).read_bytes(), mock_wave.read_bytes())
+            speech(*args)
+        request.assert_called_once()
+        url, body, headers = request.call_args.args
+        self.assertEqual(url, "https://generativelanguage.googleapis.com/v1beta/interactions")
+        self.assertEqual(headers["x-goog-api-key"], "test-key")
+        payload = json.loads(body)
+        self.assertFalse(payload["store"])
+        self.assertEqual(payload["generation_config"]["speech_config"], [{"voice": "Kore"}])
+        self.assertIn("<short pause>", payload["input"][0]["content"][0]["text"])
+        self.assertEqual(cost(cache, None)["gemini_output_audio_tokens"], 20)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("fc-list"), "needs FFmpeg and fontconfig")
+    def test_documentary_render_and_single_review_email(self):
+        try:
+            check_font()
+        except RuntimeError as exc:
+            self.skipTest(str(exc))
+        bundle = self.root / "source"
+        bundle.mkdir()
+        picture = bundle / "picture.mp4"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=320x180:r=24:d=7",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(picture)], check=True)
+        write(bundle / "script.json", {"segments": [
+            {"id": "q", "character_id": "maya", "text": "What is it?"},
+            {"id": "a", "character_id": "alex", "text": "Here is the answer."}]})
+        write(bundle / "timeline.json", {"format": {"duration_seconds": 7}, "audio": {"narration_segments": [
+            {"segment_id": "n-q", "start_seconds": .2, "end_seconds": 1.5, "transcript": "What is it?"},
+            {"segment_id": "n-a", "start_seconds": 5.5, "end_seconds": 6.9, "transcript": "Here is the answer."},
+        ]}})
+        manifest = {"production_timeline": {"sha256": digest(bundle / "timeline.json")},
+                    "conversation_production": {"script": {"sha256": digest(bundle / "script.json")}}}
+        manifest["manifest_sha256"] = canonical_digest(manifest)
+        write(bundle / "manifest.json", manifest)
+        write(bundle / "project.json", {
+            "video_id": "fixture-documentary", "approval": None,
+            "production_contract": {"format": {"production_format": "documentary"}},
+            "releases": [{"release_id": "rc-001", "sha256": "b" * 64,
+                          "production_manifest": {"sha256": manifest["manifest_sha256"]}}],
+        })
+        (bundle / "storyboard.md").write_text("An opening map and a closing street scene.\n", encoding="utf-8")
+        snapshot = {"source_commit": "a" * 40, "source_release_id": "rc-001", "source_release_sha256": "b" * 64,
+                    "picture_mode": "retained-clean-picture", "picture_sha256": digest(picture)}
+        write(bundle / "snapshot.json", snapshot)
+        with self.assertRaisesRegex(ValueError, "storyboard"):
+            load_bundle(bundle)
+        snapshot.update(storyboard_file="storyboard.md", storyboard_sha256=digest(bundle / "storyboard.md"))
+        write(bundle / "snapshot.json", snapshot)
+        source = load_bundle(bundle)
+        self.assertEqual(source["production_format"], "documentary")
+        reviewed = self.root / "reviewed.json"
+        write(reviewed, {"events": [
+            {"id": "q", "speaker": "maya", "phrases": ["අමර, මේ මොකක්ද?"], "delivery": "curious", "pause_after": []},
+            {"id": "a", "speaker": "alex", "phrases": ["සාමා, සාමා අමර කතා ෆොලෝ කරන්න."],
+             "delivery": "warm", "pause_after": []},
+        ]})
+        mock_wave = self.root / "take.wav"
+        with wave.open(str(mock_wave), "wb") as stream:
+            stream.setparams((1, 2, 24000, 0, "NONE", ""))
+            stream.writeframes(array("h", (round(6000 * math.sin(i * .115)) for i in range(12000))).tobytes())
+        render(bundle, self.root, source, check_translation(source, reviewed),
+               speech=lambda *_: mock_wave, backend="gemini-developer")
+        preview = self.root / "sinhala-documentary.mp4"
+        video_audio = array("h", pcm(preview))
+        self.assertGreater(max(map(abs, video_audio[268800:285000])), 100)
+        self.assertIn("PlayResX: 1920", (self.root / "sinhala.ass").read_text(encoding="utf-8"))
+        self.assertIn("සාමා අමර කතා ෆොලෝ කරන්න", (self.root / "sinhala.srt").read_text(encoding="utf-8"))
+        link = "https://busbar.test.ts.net/test4/sinhala-documentary.mp4"
+        write(self.root / "review.json", {
+            "status": "pass", "output_sha256": digest(preview), "private_url": link,
+            **dict.fromkeys(("language", "picture_alignment", "captions_on_phone", "audio", "tailnet_http"), True),
+            "listening_timestamps": "0:05 closing call to action",
+        })
+        write(self.root / "cost.json", cost(self.root / "requests", None))
+        config = self.root / "mail-config.json"
+        write(config, {"from_addr": "lab@example.test"})
+        config.chmod(0o600)
+        sent = []
+        mail = SimpleNamespace(SMTPTransport=lambda: SimpleNamespace(send=lambda message, _: sent.append(message) or {}),
+                               resolve_owner_recipient=lambda _: "owner@example.test")
+        with patch.dict(sys.modules, {"feature_highlighter.mail": mail}):
+            self.assertEqual(deliver(self.root, link, config, config)["status"], "accepted")
+            self.assertEqual(deliver(self.root, link, config, config)["status"], "accepted")
+        self.assertEqual(len(sent), 1)
+        self.assertIn("Documentary Test 4 (Gemini)", str(sent[0]["Subject"]))
+        self.assertIn("0:05 closing call to action", sent[0].get_body().get_content())
+        self.assertEqual([a.get_filename() for a in sent[0].iter_attachments()], ["sinhala.srt", "sinhala-transcript.txt"])
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("fc-list"), "needs FFmpeg and fontconfig")
     def test_approved_portrait_dub_and_caption_render_with_no_paid_calls(self):

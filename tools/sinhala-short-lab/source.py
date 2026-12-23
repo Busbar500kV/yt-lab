@@ -1,4 +1,4 @@
-"""Read the approved English Short from a local, isolated snapshot."""
+"""Read a frozen English episode from a local, isolated snapshot."""
 
 import hashlib
 import json
@@ -91,11 +91,13 @@ def load_bundle(root: Path):
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Pin the full production readback commit")
     record = read(root / "project.json")
-    if record["production_contract"]["format"]["production_format"] != "short-reel":
-        raise ValueError("This lab requires a Short")
+    production_format = record["production_contract"]["format"]["production_format"]
+    if production_format not in ("short-reel", "documentary"):
+        raise ValueError("This lab requires a Short or documentary")
+    documentary = production_format == "documentary"
     selected_id = snapshot.get("source_release_id")
     selected_sha = snapshot.get("source_release_sha256")
-    if selected_id is not None or selected_sha is not None:
+    if documentary or selected_id is not None or selected_sha is not None:
         if not (
             isinstance(selected_id, str) and selected_id
             and isinstance(selected_sha, str) and re.fullmatch(r"[0-9a-f]{64}", selected_sha)
@@ -124,8 +126,10 @@ def load_bundle(root: Path):
         "picture.mp4": snapshot["picture_sha256"],
     }
     # The separate storyboard may have its own binding. Keep its exact copied bytes either way.
-    if snapshot.get("storyboard_file"):
-        storyboard_file = snapshot["storyboard_file"]
+    storyboard_file = snapshot.get("storyboard_file")
+    if documentary and not storyboard_file:
+        raise ValueError("Copy and bind the English documentary storyboard in snapshot.json")
+    if storyboard_file:
         if not re.fullmatch(r"storyboard\.[a-z0-9]+", storyboard_file):
             raise ValueError("Copy the separate storyboard as storyboard.<extension>")
         bindings[storyboard_file] = snapshot["storyboard_sha256"]
@@ -150,7 +154,10 @@ def load_bundle(root: Path):
     if len(streams) != 1 or streams[0]["codec_type"] != "video":
         raise ValueError("The clean picture must be video-only and have no English caption track")
     video = streams[0]
-    if video["width"] * 16 != video["height"] * 9 or not 0 < duration <= 180:
+    if documentary:
+        if video["width"] * 9 != video["height"] * 16 or not duration > 0:
+            raise ValueError("Expected a landscape 16:9 documentary")
+    elif video["width"] * 16 != video["height"] * 9 or not 0 < duration <= 180:
         raise ValueError("Expected a portrait 9:16 Short of no more than three minutes")
     rate = video["avg_frame_rate"].split("/")
     fps = int(rate[0]) / int(rate[1])
@@ -162,10 +169,13 @@ def load_bundle(root: Path):
             float(bed_probe["format"]["duration"]) - duration
         ) > .1:
             raise ValueError("The narration-free bed must be audio-only and match the approved duration")
-    return {
+    result = {
         "video_id": record["video_id"], "release_id": release["release_id"],
         "release_sha256": release["sha256"], "source_commit": commit,
         "manifest_sha256": claimed, "source_files": bindings, "picture_mode": snapshot["picture_mode"],
         "duration": duration, "fps": fps, "width": video["width"], "height": video["height"],
         "dialogue": cue_rows,
     }
+    if documentary:
+        result.update(production_format=production_format, storyboard_file=storyboard_file)
+    return result
