@@ -1,14 +1,16 @@
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import wave
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from providers import cached_call, cost, validate_translation
-from run_lab import check_font, render
+from run_lab import check_font, deliver, render
 from source import canonical_digest, digest, load_bundle, read, write
 
 
@@ -63,6 +65,45 @@ class SinhalaLabTests(unittest.TestCase):
             validate_translation(original, {"events": [
                 {"id": "maya", "phrases": ["ඒ මොකද?"]}, {"id": "alex", "phrases": ["අද කතාව මෙන්න."]},
             ]})
+
+    def test_owner_preview_email_without_listening_signoff_sends_only_once(self):
+        link = "https://busbar.test.ts.net/lab/sinhala-short.mp4"
+        for name in ("sinhala-short.mp4", "sinhala.srt", "sinhala-transcript.txt"):
+            (self.root / name).write_text("fixture", encoding="utf-8")
+        output_sha = digest(self.root / "sinhala-short.mp4")
+        write(self.root / "build.json", {
+            "version": "0.1.2", "speech_backend": "piper", "output_sha256": output_sha,
+            "caption_sha256": digest(self.root / "sinhala.srt"),
+            "transcript_sha256": digest(self.root / "sinhala-transcript.txt"),
+            "source": {"video_id": "fixture-short", "release_id": "rc-001"},
+        })
+        write(self.root / "review.json", {
+            "status": "pass", "output_sha256": output_sha, "private_url": link,
+            **dict.fromkeys(("language", "picture_alignment", "captions_on_phone", "audio", "tailnet_http"), True),
+            "natural_sinhala_notes": "The lab cannot listen to the preview.",
+        })
+        write(self.root / "cost.json", {
+            "unmetered_requests": 0, "input_tokens": 10, "cached_input_tokens": 0,
+            "output_tokens": 20, "speech_characters": 0, "total_estimated_usd": "0.01",
+        })
+        config = self.root / "mail-config.json"
+        write(config, {"from_addr": "lab@example.test"})
+        config.chmod(0o600)
+        sent = []
+
+        def send(message, config):
+            sent.append(message)
+            return {"accepted": True}
+
+        mail = SimpleNamespace(SMTPTransport=lambda: SimpleNamespace(send=send),
+                               resolve_owner_recipient=lambda _: "owner@example.test")
+        with patch.dict(sys.modules, {"feature_highlighter.mail": mail}):
+            self.assertEqual(deliver(self.root, link, config, config)["status"], "accepted")
+            self.assertEqual(deliver(self.root, link, config, config)["status"], "accepted")
+        self.assertEqual(len(sent), 1)
+        body = sent[0].get_body().get_content()
+        self.assertIn("Voice naturalness is for your listening review", body)
+        self.assertNotIn("listening check passed", body)
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("fc-list"), "needs FFmpeg and fontconfig")
     def test_approved_portrait_dub_and_caption_render_with_no_paid_calls(self):

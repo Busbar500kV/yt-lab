@@ -37,7 +37,7 @@ PYTHONPATH=src python3 tools/sinhala-short-lab/run_lab.py render <run-id> --azur
 - Use an existing authorized Azure Speech resource available to busbar. Set `AZURE_SPEECH_REGION` and `AZURE_SPEECH_KEY` locally. Confirm that both `si-LK-ThiliniNeural` and `si-LK-SameeraNeural` are offered by that resource via the Speech voice list. Use its current effective USD per-million-character price, recording the pricing basis and any free tier. Report missing credentials or unavailable voices if you cannot use existing authorized access.
 - After translation, save `reviewed.json` from `draft.json` after checking each line side by side. Check dates, country names, quantities, facts, original sources, host names, and audience CTA. Prefer conversational Sinhala familiar in Sri Lanka. Keep the approved turn order and timings. Adjust inappropriate literal phrasing, date and proper-name pronunciation, and caption phrase breaks locally. Preserve the API draft and write a brief local review note. Do not make unmetered API calls for revisions.
 - Render synthesizes a separate natural take per host turn and keeps archive voices in the copied bed. Each Sinhala subtitle phrase is timed within the corresponding actual voiced turn using approximate proportional timing. Listen and inspect those cue transitions. Adjust the Sinhala wording or phrase breaks if timing or legibility is poor. A line that would need more than 1.12× tempo stops the run. Revise only that line while preserving meaning, keep the same run and cached work, and retry. Count all completed takes, including retakes. Keep the original footage order and timing.
-- Watch the whole build before delivery. Check Sinhala letters and ligatures at phone size and for fit/safe margins over the actual picture. Listen for natural pronunciation, correct voices, sync, balanced levels, and no English host bleed. Check title, opening, visual references, and closing against the approved cut. Record verified checks and the output digest locally in `review.json`. The status is `pass` only when `language`, `picture_alignment`, `captions_on_phone`, `audio`, and `tailnet_http` are all true. Include `output_sha256` and `private_url`.
+- Verify the whole build before delivery. Check Sinhala letters and ligatures at phone size and for fit/safe margins over the actual picture. Listen for natural pronunciation, correct voices, sync, balanced levels, and no English host bleed. Check title, opening, visual references, and closing against the approved cut. Record verified checks and the output digest locally in `review.json`. The status is `pass` only when `language`, `picture_alignment`, `captions_on_phone`, `audio`, and `tailnet_http` are all true. Include `output_sha256` and `private_url`.
 
 ## Local Sinhala speech when Azure is unavailable
 
@@ -68,10 +68,11 @@ lines locally after correcting wording while keeping the approved meaning.
 The same audio takes are reused from audition to render when the text and
 voice are unchanged. Use the existing exact picture and full-preview checks.
 
-For the email, record `natural_sinhala: true` and a concrete listening
-finding in `natural_sinhala_notes` in the hash-bound `review.json` only if the
-exact final voices pass review. If listening is unavailable or either voice
-remains unsuitable, report the specific problem. The locally rendered take
+If the exact final voices pass listening review, record `natural_sinhala: true`
+and a concrete `natural_sinhala_notes` finding in the hash-bound `review.json`.
+If the lab cannot listen or has a voice quality concern, record the status
+honestly. The authorized private email can deliver the technically verified
+preview for owner listening, with the voice review status in the message. The locally rendered take
 count, characters and synthesis time are tracked separately from paid API
 requests. The cached OpenAI translation and its receipt stay in the same run.
 

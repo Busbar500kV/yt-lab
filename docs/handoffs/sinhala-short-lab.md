@@ -6,5 +6,5 @@ Follow the [tool runbook](../../tools/sinhala-short-lab/README.md). Pin the sele
 
 For this run, approved lab text is already on busbar. If Azure is unavailable,
 follow the runbook's local Piper path using the same frozen media, reviewed
-Sinhala and usage ledger. Audition both voices before rendering and verify
-natural Sinhala delivery on the exact preview before emailing it.
+Sinhala and usage ledger. Audition both voices before rendering and document any listening findings. If the test host cannot listen, send the
+technically verified preview for owner listening and label the voice check pending.

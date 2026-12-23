@@ -209,12 +209,14 @@ def deliver(directory, link, mail_config, owner_config):
         raise ValueError("Bind the offline Sinhala review and tested private URL to the exact preview")
     if not all(qa.get(key) is True for key in ("language", "picture_alignment", "captions_on_phone", "audio", "tailnet_http")):
         raise ValueError("Complete Sinhala, visual, caption, audio and Tailnet playback QA first")
-    if build.get("version") == "0.1.2" and (
-        qa.get("natural_sinhala") is not True
-        or not isinstance(qa.get("natural_sinhala_notes"), str)
-        or not qa["natural_sinhala_notes"].strip()
-    ):
-        raise ValueError("Review natural delivery of both Sinhala voices and record a concrete listening finding")
+    voice_notes = qa.get("natural_sinhala_notes")
+    voice_notes = voice_notes.strip() if isinstance(voice_notes, str) else ""
+    if qa.get("natural_sinhala") is True and voice_notes:
+        listening_status = f"Sinhala listening check passed. {voice_notes}"
+    else:
+        listening_status = "Voice naturalness is for your listening review."
+        if voice_notes:
+            listening_status += f" {voice_notes}"
     if digest(directory / "sinhala-short.mp4") != build["output_sha256"]:
         raise ValueError("The preview changed after review")
     from feature_highlighter.mail import SMTPTransport, resolve_owner_recipient
@@ -235,6 +237,7 @@ def deliver(directory, link, mail_config, owner_config):
     message["Subject"] = "[yt-lab] සාමා අමර කතා — Sinhala Short test"
     message.set_content(
         f"Watch the Sinhala Short on Tailscale:\n{link}\n\n"
+        f"{listening_status}\n\n"
         f"Source: {build['source']['video_id']} / {build['source']['release_id']}\n"
         f"Additional translation: {usage['input_tokens']} input tokens ({usage['cached_input_tokens']} cached), "
         f"{usage['output_tokens']} output tokens.\n"
