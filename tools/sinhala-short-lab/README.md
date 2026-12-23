@@ -1,4 +1,4 @@
-# Sinhala Short lab 0.1.1
+# Sinhala Short lab 0.1.2
 
 One private test for **සාමා අමර කතා**. Dub the selected Maya & Alex Short in spoken Sri Lankan Sinhala. Preserve the approved story and portrait picture timeline. Maya becomes **සාමා** and Alex becomes **අමර**. Build and mail from **busbar** using the existing Busbar Codex session. Read the English source from **busbar2** using the existing authorized read-only access.
 
@@ -38,6 +38,42 @@ PYTHONPATH=src python3 tools/sinhala-short-lab/run_lab.py render <run-id> --azur
 - After translation, save `reviewed.json` from `draft.json` after checking each line side by side. Check dates, country names, quantities, facts, original sources, host names, and audience CTA. Prefer conversational Sinhala familiar in Sri Lanka. Keep the approved turn order and timings. Adjust inappropriate literal phrasing, date and proper-name pronunciation, and caption phrase breaks locally. Preserve the API draft and write a brief local review note. Do not make unmetered API calls for revisions.
 - Render synthesizes a separate natural take per host turn and keeps archive voices in the copied bed. Each Sinhala subtitle phrase is timed within the corresponding actual voiced turn using approximate proportional timing. Listen and inspect those cue transitions. Adjust the Sinhala wording or phrase breaks if timing or legibility is poor. A line that would need more than 1.12× tempo stops the run. Revise only that line while preserving meaning, keep the same run and cached work, and retry. Count all completed takes, including retakes. Keep the original footage order and timing.
 - Watch the whole build before delivery. Check Sinhala letters and ligatures at phone size and for fit/safe margins over the actual picture. Listen for natural pronunciation, correct voices, sync, balanced levels, and no English host bleed. Check title, opening, visual references, and closing against the approved cut. Record verified checks and the output digest locally in `review.json`. The status is `pass` only when `language`, `picture_alignment`, `captions_on_phone`, `audio`, and `tailnet_http` are all true. Include `output_sha256` and `private_url`.
+
+## Local Sinhala speech when Azure is unavailable
+
+Use CPU Piper in the existing busbar lab run. Keep the cache, voice files and
+environment under ignored `runtime/`. Select a Python 3.11+ interpreter with
+a wheel for the host. This installs one optional runtime dependency and
+downloads two pinned ONNX voice models (about 127 MB combined) and their
+configurations. Each weight file is checked against the publisher's SHA-256.
+The reviewed text remains on busbar during synthesis.
+
+```sh
+venv=runtime/sinhala-short-lab/piper-env
+python3 -m venv "$venv"
+"$venv/bin/python" -m pip install 'piper-tts==1.9.2'
+PYTHONPATH=src "$venv/bin/python" tools/sinhala-short-lab/run_lab.py audition <run-id> --speech-backend piper
+PYTHONPATH=src "$venv/bin/python" tools/sinhala-short-lab/run_lab.py render <run-id> --speech-backend piper
+```
+
+The first audition produces a WAV for actual dialogue from each host. Add
+`--audition-turn <event-id>` for the most representative question and the
+most pronunciation-sensitive names, locations, or dates. සාමා uses
+[Dilu](https://huggingface.co/chaturadilan/dilu-tts) and අමර uses
+[UNICEF's Ashoka](https://huggingface.co/unicef/piper-si_LK-ashoka-medium).
+Use familiar spoken Sri Lankan Sinhala and clear, natural question intonation
+and pauses. Listen for stiff phrasing, mispronounced proper names, dropped
+words, and whether both voices are easy to distinguish. Retake individual
+lines locally after correcting wording while keeping the approved meaning.
+The same audio takes are reused from audition to render when the text and
+voice are unchanged. Use the existing exact picture and full-preview checks.
+
+For the email, record `natural_sinhala: true` and a concrete listening
+finding in `natural_sinhala_notes` in the hash-bound `review.json` only if the
+exact final voices pass review. If listening is unavailable or either voice
+remains unsuitable, report the specific problem. The locally rendered take
+count, characters and synthesis time are tracked separately from paid API
+requests. The cached OpenAI translation and its receipt stay in the same run.
 
 ## Private owner delivery and measured cost
 

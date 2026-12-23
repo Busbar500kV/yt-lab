@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from providers import NAMES, SHOW, cost, synthesize, translate, validate_translation
+from piper_local import LocalSpeech
 from source import digest, load_bundle, probe, read, write
 
 
@@ -115,7 +116,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     (directory / "sinhala.ass").write_text(header + "\n".join(events) + "\n", encoding="utf-8")
 
 
-def render(bundle, directory, source, translations):
+def render(bundle, directory, source, translations, *, speech=None, backend="azure"):
+    speech = speech or synthesize
     check_font()
     output = directory / "sinhala-short.mp4"
     if output.exists():
@@ -135,7 +137,7 @@ def render(bundle, directory, source, translations):
         slot_ms = end - start
         speed = 1.0
         if role != "source":
-            wav = synthesize(directory / "requests", event_index, role, text)
+            wav = speech(directory / "requests", event_index, role, text)
             with wave.open(str(wav), "rb") as sample:
                 ms = math.ceil(1000 * sample.getnframes() / sample.getframerate())
             speed = max(1.0, ms / max(1, slot_ms - 20))
@@ -180,7 +182,7 @@ def render(bundle, directory, source, translations):
     ffmpeg(directory, "-xerror", "-i", str(temporary), "-f", "null", "-")
     temporary.replace(output)
     write(directory / "build.json", {
-        "version": "0.1.1", "source": {key: val for key, val in source.items() if key != "dialogue"},
+        "version": "0.1.2", "speech_backend": backend, "source": {key: val for key, val in source.items() if key != "dialogue"},
         "reviewed_translation_sha256": digest(directory / "reviewed.json"),
         "voice_durations": cue_report, "output_sha256": digest(output),
         "caption_sha256": digest(directory / "sinhala.srt"),
@@ -207,6 +209,12 @@ def deliver(directory, link, mail_config, owner_config):
         raise ValueError("Bind the offline Sinhala review and tested private URL to the exact preview")
     if not all(qa.get(key) is True for key in ("language", "picture_alignment", "captions_on_phone", "audio", "tailnet_http")):
         raise ValueError("Complete Sinhala, visual, caption, audio and Tailnet playback QA first")
+    if build.get("version") == "0.1.2" and (
+        qa.get("natural_sinhala") is not True
+        or not isinstance(qa.get("natural_sinhala_notes"), str)
+        or not qa["natural_sinhala_notes"].strip()
+    ):
+        raise ValueError("Review natural delivery of both Sinhala voices and record a concrete listening finding")
     if digest(directory / "sinhala-short.mp4") != build["output_sha256"]:
         raise ValueError("The preview changed after review")
     from feature_highlighter.mail import SMTPTransport, resolve_owner_recipient
@@ -230,7 +238,9 @@ def deliver(directory, link, mail_config, owner_config):
         f"Source: {build['source']['video_id']} / {build['source']['release_id']}\n"
         f"Additional translation: {usage['input_tokens']} input tokens ({usage['cached_input_tokens']} cached), "
         f"{usage['output_tokens']} output tokens.\n"
-        f"Sinhala voices: {usage['speech_characters']} characters.\n"
+        f"Sinhala voices used {build.get('speech_backend', 'azure')}. "
+        f"Azure: {usage['speech_characters']} characters. "
+        f"Local Piper: {usage.get('local_speech_characters', 0)} characters, no speech API charge.\n"
         f"Estimated incremental API cost: USD {usage['total_estimated_usd']}.\n"
     )
     message.add_attachment((directory / "sinhala.srt").read_text(encoding="utf-8"),
@@ -246,9 +256,12 @@ def deliver(directory, link, mail_config, owner_config):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=("preflight", "translate", "render", "email"))
+    parser.add_argument("stage", choices=("preflight", "translate", "audition", "render", "email"))
     parser.add_argument("run_id")
     parser.add_argument("--azure-usd-per-million-characters", type=Decimal)
+    parser.add_argument("--speech-backend", choices=("azure", "piper"), default="azure")
+    parser.add_argument("--audition-turn", action="append", default=[],
+                        help="include a specific event ID in addition to the first turn from each voice")
     parser.add_argument("--link")
     parser.add_argument("--mail-config", type=Path)
     parser.add_argument("--owner-config", type=Path)
@@ -288,7 +301,7 @@ def main():
                 rate = Decimal(previous_rate)
         if rate is not None and (not rate.is_finite() or rate < 0):
             parser.error("The Speech rate must be a finite, non-negative USD price")
-        if args.stage == "render" and rate is None:
+        if args.stage in ("audition", "render") and args.speech_backend == "azure" and rate is None:
             parser.error("Supply the lab Speech resource’s effective USD price per million characters")
         cache = directory / "requests"
         try:
@@ -297,7 +310,23 @@ def main():
             else:
                 reviewed = directory / "reviewed.json"
                 translations = check_translation(source, reviewed)
-                render(bundle, directory, source, translations)
+                speech = synthesize
+                if args.speech_backend == "piper":
+                    speech = LocalSpeech(ROOT / "runtime" / "sinhala-short-lab" / "piper-models")
+                if args.stage == "audition":
+                    heard = set()
+                    requested = set(args.audition_turn)
+                    host_events = {event["id"] for event in source["dialogue"] if event["speaker"] != "source"}
+                    if not requested <= host_events:
+                        raise ValueError("Audition turn IDs must be events spoken by a Sinhala host")
+                    for index, (event, localized) in enumerate(zip(source["dialogue"], translations), 1):
+                        role = event["speaker"]
+                        if role in ("maya", "alex") and (role not in heard or event["id"] in requested):
+                            take = speech(cache, index, role, " ".join(localized["phrases"]))
+                            print(f"{NAMES[role]} — {event['id']}: {take}")
+                            heard.add(role)
+                else:
+                    render(bundle, directory, source, translations, speech=speech, backend=args.speech_backend)
         finally:
             write(report, cost(cache, rate))
 

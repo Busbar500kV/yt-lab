@@ -43,6 +43,19 @@ class SinhalaLabTests(unittest.TestCase):
         self.assertEqual(outcome["unmetered_requests"], 1)
         self.assertEqual(outcome["reasoning_tokens"], 30)
         self.assertEqual(Decimal(outcome["total_estimated_usd"]), Decimal("0.067465"))
+        cached_call(self.root, "piper-001", "fixed", ".wav", lambda: (b"pcm", {
+            "provider": "piper", "characters": 120, "synthesis_seconds": 0.4,
+        }), local=True)
+        with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+            cached_call(self.root, "piper-002", "fixed", ".wav", fail, local=True)
+        cached_call(self.root, "piper-002", "fixed", ".wav", lambda: (b"pcm", {
+            "provider": "piper", "characters": 80, "synthesis_seconds": 0.3,
+        }), local=True)
+        mixed = cost(self.root, Decimal("16"))
+        self.assertEqual(mixed["local_speech_characters"], 200)
+        self.assertEqual(mixed["local_speech_takes"], 2)
+        self.assertEqual(mixed["request_count"], outcome["request_count"])
+        self.assertEqual(mixed["total_estimated_usd"], outcome["total_estimated_usd"])
 
     def test_translation_rejects_changed_turn_order(self):
         original = [{"id": "alex"}, {"id": "maya"}]
@@ -107,9 +120,16 @@ class SinhalaLabTests(unittest.TestCase):
         review = {"events": [{"id": "turn1", "phrases": ["කතාව මෙතැනින් පටන් ගන්නවා."]},
                              {"id": "turn2", "phrases": ["මෙතැනින්ම ඇයි?"]}]}
         write(self.root / "reviewed.json", review)
-        with patch("run_lab.synthesize", return_value=mock_wav) as synth:
-            render(bundle, self.root, src, validate_translation(src["dialogue"], review))
-        self.assertEqual(synth.call_count, 2)
+        with patch("run_lab.synthesize") as azure:
+            calls = []
+            def local_speech(cache, index, role, text):
+                calls.append((role, text))
+                return mock_wav
+            render(bundle, self.root, src, validate_translation(src["dialogue"], review),
+                   speech=local_speech, backend="piper")
+        azure.assert_not_called()
+        self.assertEqual([role for role, _ in calls], ["alex", "maya"])
+        self.assertEqual(read(self.root / "build.json")["speech_backend"], "piper")
         self.assertIn("මෙතැනින්ම ඇයි?", (self.root / "sinhala.srt").read_text(encoding="utf-8"))
         self.assertEqual(read(self.root / "build.json")["source"]["release_id"], "rc-001")
         self.assertEqual(read(self.root / "build.json")["output_sha256"], digest(self.root / "sinhala-short.mp4"))

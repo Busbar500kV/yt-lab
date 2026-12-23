@@ -53,7 +53,7 @@ def request(url, data, headers):
         raise RuntimeError(f"{req.host} returned HTTP {exc.code}. Review the local usage record before retrying.") from None
 
 
-def cached_call(directory, name, identity, suffix, make):
+def cached_call(directory, name, identity, suffix, make, *, local=False):
     directory.mkdir(exist_ok=True)
     body = directory / (name + suffix)
     receipt = directory / (name + ".json")
@@ -61,10 +61,13 @@ def cached_call(directory, name, identity, suffix, make):
         saved = read(receipt)
         if saved["identity"] != identity:
             raise ValueError(f"Inputs changed for {name}. Keep this usage record and use a new run.")
-        if saved["status"] != "completed" or digest(body) != saved["sha256"]:
-            raise RuntimeError(f"Provider outcome or cache is uncertain for {name}. Reconcile it before retrying.")
-        return body, saved
-    write(receipt, {"identity": identity, "status": "started"})
+        if saved["status"] == "completed":
+            if digest(body) != saved["sha256"]:
+                raise RuntimeError(f"Cached audio or response changed for {name}")
+            return body, saved
+        if not local:
+            raise RuntimeError(f"Provider outcome is uncertain for {name}. Reconcile it before retrying.")
+    write(receipt, {"identity": identity, "status": "started", **({"provider": "piper"} if local else {})})
     data, detail = make()
     temp = body.with_suffix(".download")
     temp.write_bytes(data)
@@ -145,12 +148,16 @@ def synthesize(cache, index, role, text):
 
 def cost(cache, azure_rate):
     totals = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0,
-              "speech_characters": 0}
+              "speech_characters": 0, "local_speech_characters": 0,
+              "local_speech_takes": 0, "local_synthesis_seconds": 0.0}
     rows = [read(path) for path in sorted(cache.glob("*.json"))]
     unmetered = 0
+    requests = 0
     for row in rows:
+        if row.get("provider") != "piper":
+            requests += 1
         if row["status"] != "completed":
-            unmetered += 1
+            unmetered += int(row.get("provider") != "piper")
         elif row["provider"] == "openai":
             usage = row["usage"]
             if not usage or row["model"] != MODEL:
@@ -160,8 +167,14 @@ def cost(cache, azure_rate):
             totals["output_tokens"] += usage["output_tokens"]
             totals["cached_input_tokens"] += (usage.get("input_tokens_details") or {}).get("cached_tokens", 0)
             totals["reasoning_tokens"] += (usage.get("output_tokens_details") or {}).get("reasoning_tokens", 0)
-        else:
+        elif row["provider"] == "azure":
             totals["speech_characters"] += row["characters"]
+        elif row["provider"] == "piper":
+            totals["local_speech_characters"] += row["characters"]
+            totals["local_speech_takes"] += 1
+            totals["local_synthesis_seconds"] += row["synthesis_seconds"]
+        else:
+            unmetered += 1
     in_rate, cache_rate, out_rate = OPENAI_RATES
     input_tokens, cached, output = (totals[name] for name in ("input_tokens", "cached_input_tokens", "output_tokens"))
     text_usd = ((input_tokens - cached) * in_rate + cached * cache_rate + output * out_rate) / 1_000_000
@@ -171,7 +184,7 @@ def cost(cache, azure_rate):
         speech_usd = None if azure_rate is None else totals["speech_characters"] * azure_rate / 1_000_000
     total_usd = None if speech_usd is None else str(text_usd + speech_usd)
     return {**totals, "total_tokens": input_tokens + output, "openai_model": MODEL,
-            "request_count": len(rows), "unmetered_requests": unmetered,
+            "request_count": requests, "unmetered_requests": unmetered,
             "azure_usd_per_million_characters": None if azure_rate is None else str(azure_rate),
             "openai_estimated_usd": str(text_usd),
             "azure_estimated_usd": None if speech_usd is None else str(speech_usd),
