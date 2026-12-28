@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-23",
+  "updated_at": "2026-12-28",
   "tools": [
     {
       "tool_id": "animated-feature-highlighter",
@@ -90,6 +90,20 @@
         "Owner-only SSH forwarding or Tailscale Serve"
       ],
       "integration_scope": "Standalone private publication pilot on busbar. Integration is deferred."
+    },
+    {
+      "tool_id": "footage-overlay-benchmark",
+      "tool_directory": "tools/footage-overlay-benchmark",
+      "skill_directory": "skills/footage-overlay-benchmark",
+      "lab_version": "0.1.0",
+      "status": "experimental",
+      "lab_handoff_path": "docs/handoffs/footage-overlay-benchmark.md",
+      "dependencies": [
+        "Linux and Python 3.10+",
+        "FFmpeg with libx264 and libass, ffprobe",
+        "fontconfig, DejaVu Sans, and Noto Sans Sinhala"
+      ],
+      "integration_scope": "Private busbar benchmark for two optional real-footage overlays. No production integration is requested."
     }
   ]
 }

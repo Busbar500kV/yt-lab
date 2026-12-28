@@ -1,0 +1,27 @@
+{
+  "map": {
+    "source": "map.mp4",
+    "seconds": 4,
+    "shade": [[0.26, 0.22], [0.56, 0.16], [0.74, 0.43], [0.63, 0.74], [0.32, 0.68]],
+    "route": [[0.36, 0.59], [0.47, 0.44], [0.58, 0.47], [0.65, 0.29]],
+    "colors": {"shade": "#3387AD", "route": "#FFE87B"},
+    "labels": {
+      "en": {"text": "Proposed route", "start": 0.9, "end": 3.2},
+      "si": {"text": "යෝජිත මාර්ගය", "start": 1.1, "end": 3.5}
+    }
+  },
+  "outline": {
+    "source": "object.mp4",
+    "seconds": 4,
+    "keyframes": [
+      {"frame": 0, "polygon": [[0.18, 0.27], [0.37, 0.28], [0.36, 0.58], [0.17, 0.58]]},
+      {"frame": 60, "polygon": [[0.30, 0.32], [0.48, 0.30], [0.47, 0.60], [0.28, 0.63]]},
+      {"frame": 119, "polygon": [[0.47, 0.35], [0.64, 0.31], [0.65, 0.61], [0.46, 0.65]]}
+    ],
+    "colors": {"outline": "#A6ECFF"},
+    "labels": {
+      "en": {"text": "Highlighted component", "start": 0.8, "end": 3.0},
+      "si": {"text": "පෙන්වන කොටස", "start": 1.0, "end": 3.3}
+    }
+  }
+}

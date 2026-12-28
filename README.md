@@ -77,3 +77,9 @@ Compare a separate picture/assembly/caption finish with a fused caption encode
 on the same frozen scene plates, soundtrack, and adaptive captions. Both arms
 use the same final delivery profile. See the
 [`caption-encode-benchmark` runbook](tools/caption-encode-benchmark/README.md).
+
+## Lab experiment: footage overlay benchmark
+
+Compare an unanimated render with a text-free map reveal and a keyframed
+outline on real footage. Measure both render orders and retain separate English
+and Sinhala review copies. See the [runbook](tools/footage-overlay-benchmark/README.md).
