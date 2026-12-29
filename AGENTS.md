@@ -31,3 +31,16 @@
   access is not reuse permission: follow its upstream audit and admit no new map
   source without a rights review. Maps are scene-specific, never mandatory, and
   landscape documentary and portrait short compositions are authored separately.
+
+## GitHub code updates and handoffs
+
+- Before editing, fetch `agent/codex-yt-lab` from the authorized GitHub remote
+  and use its exact current commit as the base. Preserve existing local work.
+  Before pushing, check the remote again and reconcile concurrent changes while
+  preserving both histories.
+- Record the base, candidate or PR, tests and next owner in the relevant lab
+  issue. Use [Master issue #4](https://github.com/Busbar500kV/hidden-order-master/issues/4)
+  for cross-host coordination. For lab tests of production behavior, use the
+  exact Supervisor-verified revision from
+  [Master issue #8](https://github.com/Busbar500kV/hidden-order-master/issues/8)
+  in isolated lab state. Production changes follow their own review and rollout.
